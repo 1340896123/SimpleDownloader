@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>SimpleDownloader</AssemblyName>
+    <ApplicationIcon>..\Thunder.ico</ApplicationIcon>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="engine\aria2c.exe" LogicalName="aria2c.exe" />
+    <PackageReference Include="Xunlei.Open.DlSdk" Version="1.0.3" />
+    <PackageReference Include="Xunlei.Open.DlSdk.Native.win-x64" Version="1.0.3" />
+    <EmbeddedResource Include="$(NuGetPackageRoot)xunlei.open.dlsdk.native.win-x64\1.0.3\runtimes\win-x64\native\dk.dll" LogicalName="xunlei-open-dk.dll" />
+  </ItemGroup>
+</Project>
