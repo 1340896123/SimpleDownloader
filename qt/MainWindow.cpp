@@ -205,17 +205,18 @@ void MainWindow::applyState(const QJsonObject &state)
     const QSignalBlocker blocker(parallel); parallel->setValue(state["maxParallel"].toInt(3));
     if (defaultDirectory.isEmpty() || version.isEmpty()) defaultDirectory = state["defaultDirectory"].toString(defaultDirectory);
     version = state["version"].toString();
-    int active = 0, done = 0, pending = 0, failed = 0, pausable = 0; double speed = 0;
+    int active = 0, done = 0, pending = 0, failed = 0, pausable = 0, resumable = 0; double speed = 0;
     for (const auto &value : model.items()) {
         const auto item = value.toObject(); const int status = item["status"].toInt();
-        active += status == 1 || status == 2; done += status == 4; pending += status == 0 || status == 3; failed += status == 5; pausable += status == 0 || status == 1;
+        active += status == 1 || status == 2; done += status == 4; pending += status == 0 || status == 3; failed += status == 5;
+        pausable += status == 0 || status == 1; resumable += status == 3 || status == 5;
         if (status == 1) speed += item["progress"].toObject()["speed"].toDouble();
     }
     speedValue->setText(bytes(speed) + "/s"); runningValue->setText(QString::number(active)); doneValue->setText(QString::number(done)); failedValue->setText(QString::number(failed));
     const QList<int> counts { model.rowCount(), active, pending, done, failed };
     const QStringList names { tr("全部任务"), tr("正在下载"), tr("等待 / 暂停"), tr("已完成"), tr("下载失败") };
     for (int i = 0; i < navigation.size(); ++i) { navigation[i]->setText(names[i] + "   " + QString::number(counts[i])); navigation[i]->setAccessibleName(names[i] + tr("，%1 个任务").arg(counts[i])); }
-    pauseAll->setEnabled(available && pausable > 0); resumeAll->setEnabled(available && pending + failed > 0); clear->setEnabled(available && done > 0);
+    pauseAll->setEnabled(available && pausable > 0); resumeAll->setEnabled(available && resumable > 0); clear->setEnabled(available && done > 0);
     footer->setText("v" + version + tr("  ·  下载服务已连接"));
     if (!state["warning"].toString().isEmpty()) showError(state["warning"].toString());
     updateEmpty(); updateSelection();

@@ -41,6 +41,7 @@ NewDownloadDialog::NewDownloadDialog(BackendClient &backend, const QString &dire
     auto *scroll = new QScrollArea; scroll->setObjectName("downloadFormScroll"); scroll->setFrameShape(QFrame::NoFrame); scroll->setWidgetResizable(true); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     formBody = new QWidget; auto *form = new QVBoxLayout(formBody); form->setContentsMargins(0, 0, 8, 0); form->setSpacing(8);
     source = new QPlainTextEdit; source->setObjectName("source"); source->setAccessibleName(tr("下载来源")); source->setPlaceholderText(tr("粘贴下载链接，每行一个；也可以选择 .torrent 文件")); source->setMinimumHeight(100); source->setMaximumHeight(140);
+    source->setTabChangesFocus(true);
     auto *sourceLabel = label(tr("下载来源")); sourceLabel->setBuddy(source); form->addWidget(sourceLabel); form->addWidget(source);
     auto *sourceTools = new QHBoxLayout; hint = label(tr("支持 HTTP、HTTPS、FTP、magnet、thunder 和 .torrent"), "muted"); sourceTools->addWidget(hint, 1);
     auto *torrent = button(tr("选择种子"), "chooseTorrent"); sourceTools->addWidget(torrent); form->addLayout(sourceTools);

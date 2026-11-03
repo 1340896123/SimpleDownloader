@@ -3,114 +3,323 @@
 #include "MainWindow.h"
 #include "Theme.h"
 #include <QApplication>
+#include <QCheckBox>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QFontDatabase>
-#include <QJsonDocument>
 #include <QHeaderView>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
-#include <QPainter>
 #include <QPushButton>
 #include <QScreen>
+#include <QScopeGuard>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QSpinBox>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QToolButton>
 #include <QUuid>
+#define NOMINMAX
+#include <windows.h>
+#include <tlhelp32.h>
+#include <wincrypt.h>
+
+namespace {
+const QStringList names { QString::fromUtf8("设计素材合集.zip"), "Qt-6.8.3-windows-x64.exe", "documentation.pdf", "archive-backup.7z" };
+
+bool seedHistory(const QString &directory)
+{
+    // The real backend restores its production persistence schema, not a mock model.
+    QJsonArray items;
+    const QList<int> statuses { 3, 4, 5, 3 };
+    for (int i = 0; i < names.size(); ++i) {
+        QJsonObject request { {"Source", "https://example.invalid/" + names[i]}, {"Directory", directory}, {"CancelEvent", ""},
+            {"FileName", names[i]}, {"ProxyUrl", ""}, {"ProxyToken", ""}, {"EngineId", ""} };
+        QJsonObject progress { {"Stage", "保存的任务"}, {"Downloaded", (i == 1 ? 100 : 42) * 1024 * 1024}, {"Total", 100 * 1024 * 1024},
+            {"Speed", 0}, {"P2PBytes", 0}, {"OtherBytes", (i == 1 ? 100 : 42) * 1024 * 1024} };
+        items.append(QJsonObject { {"Id", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"Name", names[i]}, {"Request", request},
+            {"Status", statuses[i]}, {"Progress", progress}, {"Error", i == 2 ? "源站暂时不可用，请重试。" : ""},
+            {"TargetKey", directory + "/" + names[i]}, {"AddedAt", "2026-11-04T10:00:00"} });
+    }
+    QFile history(directory + "/downloads.json");
+    return history.open(QIODevice::WriteOnly) && history.write(QJsonDocument(QJsonObject{{"MaxParallel", 3}, {"Items", items}}).toJson()) > 0;
+}
+
+bool seedProxy(const QString &directory)
+{
+    // Match the production DPAPI format using a non-secret fixture token.
+    QByteArray token("ui-test-proxy-token");
+    DATA_BLOB input { static_cast<DWORD>(token.size()), reinterpret_cast<BYTE *>(token.data()) }, encrypted {};
+    if (!CryptProtectData(&input, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &encrypted)) return false;
+    const QByteArray protectedToken(reinterpret_cast<char *>(encrypted.pbData), encrypted.cbData);
+    LocalFree(encrypted.pbData);
+    QFile proxy(directory + "/proxy.json");
+    return proxy.open(QIODevice::WriteOnly) && proxy.write(QJsonDocument(QJsonObject {
+        {"url", "https://ui-test.example.workers.dev"}, {"token", QString::fromLatin1(protectedToken.toBase64())} }).toJson()) > 0;
+}
+
+QString screenshots()
+{
+    const QString output = qEnvironmentVariable("SD_TEST_SCREENSHOTS", QDir::currentPath() + "/obj/ui-review-1080p");
+    QDir().mkpath(output); return output;
+}
+
+bool inside(QWidget *widget, QWidget *container)
+{
+    return widget->isVisibleTo(container) && container->rect().contains(QRect(widget->mapTo(container, QPoint()), widget->size()));
+}
+
+auto stopOnExit(BackendClient &client)
+{
+    return qScopeGuard([&client] {
+        if (!client.running()) return;
+        QSignalSpy stopped(&client, &BackendClient::stopped); client.stop();
+        if (stopped.isEmpty()) stopped.wait(16000);
+    });
+}
+
+DWORD testBackendProcess()
+{
+    // Kill only the backend directly owned by this test executable. No global image-name kill.
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W entry {}; entry.dwSize = sizeof(entry); DWORD result = 0;
+    if (Process32FirstW(snapshot, &entry)) do {
+        if (entry.th32ParentProcessID == GetCurrentProcessId() && QString::fromWCharArray(entry.szExeFile).compare(
+            QFileInfo(qEnvironmentVariable("SD_TEST_BACKEND")).fileName(), Qt::CaseInsensitive) == 0) {
+            if (result) { result = 0; break; } // An ambiguous target must never be terminated.
+            result = entry.th32ProcessID;
+        }
+    } while (Process32NextW(snapshot, &entry));
+    CloseHandle(snapshot); return result;
+}
+}
 
 class UiChecks : public QObject
 {
     Q_OBJECT
 private slots:
     void desktop1080p();
+    void firstDownload();
+    void newDownloadOptions();
     void missingBackend();
+    void disconnectedBackend();
 };
 
 void UiChecks::desktop1080p()
 {
     QCOMPARE(QGuiApplication::primaryScreen()->size(), QSize(1920, 1080));
-    QTemporaryDir temporary; QVERIFY(temporary.isValid());
-    const auto backend = qEnvironmentVariable("SD_TEST_BACKEND"); QVERIFY2(QFile::exists(backend), "Set SD_TEST_BACKEND to the built backend executable");
-    const QString output = qEnvironmentVariable("SD_TEST_SCREENSHOTS", QDir::currentPath() + "/obj/ui-review-1080p"); QDir().mkpath(output);
-    // Seed the existing persisted schema; production code loads it through the same RPC path.
-    QJsonArray items;
-    const QStringList names { QString::fromUtf8("设计素材合集.zip"), "Qt-6.8.3-windows-x64.exe", "documentation.pdf", "archive-backup.7z" };
-    const QList<int> statuses { 3, 4, 5, 3 };
-    for (int i = 0; i < names.size(); ++i) {
-        QJsonObject request { {"Source", "https://example.invalid/" + names[i]}, {"Directory", temporary.path()}, {"CancelEvent", ""},
-            {"FileName", names[i]}, {"ProxyUrl", ""}, {"ProxyToken", ""}, {"EngineId", ""} };
-        QJsonObject progress { {"Stage", "保存的任务"}, {"Downloaded", (i == 1 ? 100 : 42) * 1024 * 1024}, {"Total", 100 * 1024 * 1024}, {"Speed", 0}, {"P2PBytes", 0}, {"OtherBytes", (i == 1 ? 100 : 42) * 1024 * 1024} };
-        items.append(QJsonObject { {"Id", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"Name", names[i]}, {"Request", request},
-            {"Status", statuses[i]}, {"Progress", progress}, {"Error", i == 2 ? "源站暂时不可用，请重试。" : ""}, {"TargetKey", temporary.path() + "/" + names[i]}, {"AddedAt", "2026-11-04T10:00:00"} });
-    }
-    QFile history(temporary.filePath("downloads.json")); QVERIFY(history.open(QIODevice::WriteOnly));
-    history.write(QJsonDocument(QJsonObject{{"MaxParallel", 3}, {"Items", items}}).toJson()); history.close();
+    QTemporaryDir temporary; QVERIFY(temporary.isValid()); QVERIFY(seedHistory(temporary.path()));
+    const auto backend = qEnvironmentVariable("SD_TEST_BACKEND"); QVERIFY(QFile::exists(backend));
+    // Real files prove that record removal and global completion cleanup preserve local content.
+    for (int i : {0, 1}) { QFile file(temporary.filePath(names[i])); QVERIFY(file.open(QIODevice::WriteOnly)); file.write("keep this local file"); }
     BackendClient client;
     MainWindow window(client); window.setWindowFlags(Qt::Window | Qt::FramelessWindowHint); window.resize(1920, 1080); window.show();
+    const auto cleanup = stopOnExit(client);
     client.start(backend, temporary.path());
     auto *table = window.findChild<QTableView *>("downloadTable"); QVERIFY(table);
     QTRY_COMPARE_WITH_TIMEOUT(table->model()->rowCount(), 4, 15000);
     QCOMPARE(window.size(), QSize(1920, 1080));
-    QVERIFY(table->viewport()->width() >= 1400);
-    QVERIFY(table->horizontalHeader()->length() <= table->viewport()->width());
+    QVERIFY(table->viewport()->width() >= 1400); QVERIFY(table->horizontalHeader()->length() <= table->viewport()->width());
+    QCOMPARE(window.findChild<QLabel *>("failedValue")->text(), "1");
+    QCOMPARE(window.findChild<QLabel *>("doneValue")->text(), "1");
+    QVERIFY(window.findChild<QPushButton *>("category2")->accessibleName().contains(QString::fromUtf8("2 个任务")));
     auto *search = window.findChild<QLineEdit *>("search"); QVERIFY(search);
     search->setText(QString::fromUtf8("设计")); QTRY_COMPARE(table->model()->rowCount(), 1);
     search->clear(); QTRY_COMPARE(table->model()->rowCount(), 4);
+    QTest::mouseClick(window.findChild<QPushButton *>("category1"), Qt::LeftButton);
+    QTRY_COMPARE(window.findChild<QLabel *>("emptyTitle")->text(), QString::fromUtf8("当前分类没有任务"));
+    QTest::mouseClick(window.findChild<QPushButton *>("emptyAction"), Qt::LeftButton); QTRY_COMPARE(table->model()->rowCount(), 4);
+    search->setText("no matching file");
+    QTRY_COMPARE(window.findChild<QLabel *>("emptyTitle")->text(), QString::fromUtf8("没有找到匹配任务"));
+    QVERIFY(window.grab().save(screenshots() + "/search-empty-1080p.png"));
+    QTest::mouseClick(window.findChild<QPushButton *>("emptyAction"), Qt::LeftButton); QTRY_COMPARE(table->model()->rowCount(), 4);
     QTest::mouseClick(window.findChild<QPushButton *>("category3"), Qt::LeftButton); QTRY_COMPARE(table->model()->rowCount(), 1);
+    search->setText("no matching file"); QVERIFY(window.findChild<QPushButton *>("emptySecondary")->isVisible());
+    QTest::mouseClick(window.findChild<QPushButton *>("emptySecondary"), Qt::LeftButton);
+    QTRY_COMPARE(table->model()->rowCount(), 4); QVERIFY(search->text().isEmpty());
     QTest::mouseClick(window.findChild<QPushButton *>("category4"), Qt::LeftButton); QTRY_COMPARE(table->model()->rowCount(), 1);
-    table->selectRow(0); QTRY_COMPARE(window.findChild<QPushButton *>("resumeTask")->text(), QString::fromUtf8("重试下载"));
-    QVERIFY(!window.findChild<QPushButton *>("pauseTask")->isEnabled());
-    QTest::mouseClick(window.findChild<QPushButton *>("category0"), Qt::LeftButton); QTRY_COMPARE(table->model()->rowCount(), 4);
     table->selectRow(0);
-    QTest::qWait(150); QVERIFY(window.grab().save(output + "/downloads-1080p.png"));
-    // Exercise the real dialog, validation and BT filename behavior on a 1080p desktop.
-    QTest::mouseClick(window.findChild<QPushButton *>("newDownload"), Qt::LeftButton);
+    QTRY_COMPARE(window.findChild<QPushButton *>("resumeTask")->text(), QString::fromUtf8("重试下载"));
+    QVERIFY(!window.findChild<QPushButton *>("pauseTask")->isEnabled());
+    QCOMPARE(window.findChild<QLineEdit *>("detailError")->text(), QString::fromUtf8("源站暂时不可用，请重试。"));
+    window.findChild<QToolButton *>("transferToggle")->click();
+    window.resize(1100, 760); QTest::qWait(100);
+    QCOMPARE(window.size(), QSize(1100, 760));
+    QVERIFY(table->horizontalHeader()->length() <= table->viewport()->width());
+    for (const auto *name : {"detailName", "detailDirectory", "detailSource", "detailError"}) {
+        auto *field = window.findChild<QLineEdit *>(name); QVERIFY(field && field->isReadOnly());
+        QVERIFY2(field->height() >= field->fontMetrics().height() + 6, name); QVERIFY2(inside(field, &window), name);
+    }
+    for (const auto *name : {"newDownload", "pauseAll", "resumeAll", "clearCompleted", "resumeTask", "openFolder", "removeTask"})
+        QVERIFY2(inside(window.findChild<QPushButton *>(name), &window), name);
+    QVERIFY(inside(window.findChild<QPlainTextEdit *>("taskDetails"), &window));
+    QVERIFY(window.grab().save(screenshots() + "/failed-expanded-1100x760.png"));
+    QTest::mouseClick(window.findChild<QPushButton *>("category0"), Qt::LeftButton); table->selectRow(0);
+    QTRY_COMPARE(window.findChild<QPushButton *>("resumeTask")->text(), QString::fromUtf8("继续下载"));
+    auto *directory = window.findChild<QLineEdit *>("detailDirectory"); directory->setFocus(); directory->selectAll();
+    const auto selectedDirectory = directory->selectedText(); QVERIFY(!selectedDirectory.isEmpty());
+    window.refresh(); QTest::qWait(750); QCOMPARE(directory->selectedText(), selectedDirectory);
+    QCOMPARE(table->currentIndex().data(Qt::UserRole).toJsonObject()["name"].toString(), names[0]);
+    window.findChild<QToolButton *>("transferToggle")->click(); window.resize(1920, 1080);
+    QTest::qWait(100); QVERIFY(window.grab().save(screenshots() + "/downloads-1080p.png"));
+    window.activateWindow(); QTest::keyClick(&window, Qt::Key_F, Qt::ControlModifier); QTRY_VERIFY(search->hasFocus());
+    QTest::keyClick(&window, Qt::Key_N, Qt::ControlModifier);
     QTRY_VERIFY(window.findChild<NewDownloadDialog *>("newDownloadDialog"));
     auto *dialog = window.findChild<NewDownloadDialog *>("newDownloadDialog");
-    QTest::mouseClick(dialog->findChild<QPushButton *>("submitDownload"), Qt::LeftButton);
-    QVERIFY(!dialog->findChild<QLabel *>("addError")->text().isEmpty());
-    auto *source = dialog->findChild<QPlainTextEdit *>("source"); source->setPlainText("magnet:?xt=urn:btih:" + QString(40, '1'));
-    QVERIFY(!dialog->findChild<QLineEdit *>("fileName")->isEnabled());
-    source->setPlainText("https://example.invalid/file.zip"); QVERIFY(dialog->findChild<QLineEdit *>("fileName")->isEnabled());
-    source->setPlainText("not-a-download");
-    QTest::mouseClick(dialog->findChild<QPushButton *>("submitDownload"), Qt::LeftButton);
-    QTRY_VERIFY_WITH_TIMEOUT(dialog->findChild<QLabel *>("addError")->text().contains(QString::fromUtf8("第 1 行")), 5000);
     QVERIFY(dialog->frameGeometry().width() <= 1920); QVERIFY(dialog->frameGeometry().height() <= 1080);
-    auto desktop = window.grab();
-    { QPainter painter(&desktop); painter.drawPixmap(dialog->mapToGlobal(QPoint(0, 0)) - window.mapToGlobal(QPoint(0, 0)), dialog->grab()); }
-    QVERIFY(desktop.save(output + "/new-download-desktop-1080p.png"));
     QTest::mouseClick(dialog->findChild<QPushButton *>("cancelAdd"), Qt::LeftButton);
-    // A real Qt command crosses JSON-RPC and removes only the record.
     QTRY_VERIFY(!window.findChild<NewDownloadDialog *>("newDownloadDialog"));
-    table->selectRow(0); QTest::mouseClick(window.findChild<QPushButton *>("removeTask"), Qt::LeftButton);
-    QTRY_COMPARE(table->model()->rowCount(), 3);
-    auto *parallel = window.findChild<QSpinBox *>("parallel"); parallel->setValue(5);
-    QTRY_VERIFY(parallel->isEnabled());
+    window.activateWindow(); table->selectRow(0); table->setFocus(); QTRY_VERIFY(table->hasFocus());
+    QTest::keyClick(table, Qt::Key_Delete);
+    QTRY_COMPARE(table->model()->rowCount(), 3); QVERIFY(QFile::exists(temporary.filePath(names[0])));
+    // Completed item is hidden by search; the clearly global action still cleans its record.
+    search->setText("archive"); QTRY_COMPARE(table->model()->rowCount(), 1);
+    QTest::mouseClick(window.findChild<QPushButton *>("clearCompleted"), Qt::LeftButton);
+    QTRY_COMPARE(window.findChild<QLabel *>("doneValue")->text(), "0");
+    QCOMPARE(table->model()->rowCount(), 1); QVERIFY(QFile::exists(temporary.filePath(names[1])));
+    search->clear(); QTRY_COMPARE(table->model()->rowCount(), 2);
+    auto *parallel = window.findChild<QSpinBox *>("parallel"); parallel->setValue(5); QTRY_VERIFY(parallel->isEnabled());
     QSignalSpy stopped(&client, &BackendClient::stopped); window.close(); QTRY_VERIFY_WITH_TIMEOUT(!stopped.isEmpty(), 15000);
-    QVERIFY(history.open(QIODevice::ReadOnly)); const auto saved = QJsonDocument::fromJson(history.readAll()).object(); history.close();
-    QCOMPARE(saved["MaxParallel"].toInt(), 5); QCOMPARE(saved["Items"].toArray().size(), 3);
+    QFile history(temporary.filePath("downloads.json")); QVERIFY(history.open(QIODevice::ReadOnly));
+    const auto saved = QJsonDocument::fromJson(history.readAll()).object(); history.close();
+    QCOMPARE(saved["MaxParallel"].toInt(), 5); QCOMPARE(saved["Items"].toArray().size(), 2);
+    BackendClient restoredClient;
+    MainWindow restored(restoredClient); restored.resize(1100, 760); restored.show();
+    const auto restoredCleanup = stopOnExit(restoredClient);
+    restoredClient.start(backend, temporary.path());
+    QTRY_COMPARE(restored.findChild<QTableView *>("downloadTable")->model()->rowCount(), 2);
+    QCOMPARE(restored.findChild<QSpinBox *>("parallel")->value(), 5);
+    restored.close(); QTRY_VERIFY_WITH_TIMEOUT(!restored.isVisible(), 15000);
+}
+
+void UiChecks::firstDownload()
+{
+    QTemporaryDir temporary; QVERIFY(temporary.isValid());
+    BackendClient client; MainWindow window(client); window.resize(1100, 760); window.show(); const auto cleanup = stopOnExit(client);
+    QCOMPARE(window.findChild<QLabel *>("emptyTitle")->text(), QString::fromUtf8("正在连接下载服务…"));
+    QVERIFY(!window.findChild<QPushButton *>("newDownload")->isEnabled());
+    QVERIFY(!window.findChild<QPushButton *>("emptyAction")->isVisible());
+    client.start(qEnvironmentVariable("SD_TEST_BACKEND"), temporary.path());
+    QTRY_COMPARE(window.findChild<QLabel *>("emptyTitle")->text(), QString::fromUtf8("还没有下载任务"));
+    QVERIFY(window.grab().save(screenshots() + "/first-download-1100x760.png"));
+    QTest::mouseClick(window.findChild<QPushButton *>("emptyAction"), Qt::LeftButton);
+    QTRY_VERIFY(window.findChild<NewDownloadDialog *>("newDownloadDialog"));
+    auto *dialog = window.findChild<NewDownloadDialog *>();
+    dialog->findChild<QPlainTextEdit *>("source")->setPlainText("http://127.0.0.1:1/ui-created-task.bin");
+    dialog->findChild<QLineEdit *>("destination")->setText(temporary.filePath("files"));
+    QTest::mouseClick(dialog->findChild<QPushButton *>("submitDownload"), Qt::LeftButton);
+    QTRY_VERIFY(!window.findChild<NewDownloadDialog *>());
+    auto *table = window.findChild<QTableView *>("downloadTable"); QTRY_COMPARE(table->model()->rowCount(), 1);
+    table->selectRow(0);
+    QCOMPARE(QDir::fromNativeSeparators(window.findChild<QLineEdit *>("detailDirectory")->text()), temporary.filePath("files"));
+    QCOMPARE(table->model()->index(0, 0).data().toString(), "ui-created-task.bin");
+    window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 15000);
+}
+
+void UiChecks::newDownloadOptions()
+{
+    QTemporaryDir temporary; QVERIFY(temporary.isValid());
+    BackendClient client;
+    client.start(qEnvironmentVariable("SD_TEST_BACKEND"), temporary.path()); QTRY_VERIFY(client.running());
+    NewDownloadDialog dialog(client, temporary.path()); dialog.setWindowFlags(Qt::Window | Qt::FramelessWindowHint); dialog.show();
+    const auto cleanup = stopOnExit(client);
+    bool listed = false; client.call("downloads.list", {}, &dialog, [&listed](const QJsonValue &, const QString &error) { listed = error.isEmpty(); }); QTRY_VERIFY(listed);
+    auto *source = dialog.findChild<QPlainTextEdit *>("source"); auto *destination = dialog.findChild<QLineEdit *>("destination");
+    auto *fileName = dialog.findChild<QLineEdit *>("fileName"); auto *submit = dialog.findChild<QPushButton *>("submitDownload");
+    auto *error = dialog.findChild<QLabel *>("addError"); auto *toggle = dialog.findChild<QToolButton *>("proxyToggle");
+    auto *useProxy = dialog.findChild<QCheckBox *>("useProxy"); auto *proxyUrl = dialog.findChild<QLineEdit *>("proxyUrl"); auto *token = dialog.findChild<QLineEdit *>("proxyToken");
+    auto *scroll = dialog.findChild<QScrollArea *>("downloadFormScroll");
+    QVERIFY(!toggle->isChecked()); QVERIFY(!dialog.findChild<QWidget *>("proxyBody")->isVisible());
+    QCOMPARE(dialog.findChild<QLabel *>("proxyStatus")->text(), QString::fromUtf8("未启用"));
+    QVERIFY(dialog.grab().save(screenshots() + "/new-download-basic.png"));
+    QTest::mouseClick(submit, Qt::LeftButton); QVERIFY(error->text().contains("1–200")); QTRY_VERIFY(source->hasFocus());
+    // URL entry is a form field: Tab should leave it rather than insert a tab into a link.
+    QTest::keyClick(source, Qt::Key_Tab); QVERIFY(!source->hasFocus()); QVERIFY(source->toPlainText().isEmpty());
+    source->setPlainText("https://example.invalid/file.zip"); fileName->setText("custom.zip"); destination->clear();
+    QTest::mouseClick(submit, Qt::LeftButton); QVERIFY(error->text().contains(QString::fromUtf8("保存位置")));
+    QCOMPARE(source->toPlainText(), "https://example.invalid/file.zip"); QCOMPARE(fileName->text(), "custom.zip");
+    destination->setText(temporary.path()); source->setPlainText("not-a-download");
+    QSignalSpy clicks(submit, &QPushButton::clicked); QTest::mouseClick(submit, Qt::LeftButton);
+    QVERIFY(!submit->isEnabled()); QVERIFY(!source->isEnabled()); QVERIFY(!destination->isEnabled()); QVERIFY(!dialog.findChild<QPushButton *>("cancelAdd")->isEnabled());
+    QCOMPARE(submit->text(), QString::fromUtf8("正在添加…")); submit->click(); QCOMPARE(clicks.size(), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(error->text().contains(QString::fromUtf8("第 1 行")), 5000);
+    QVERIFY(submit->isEnabled()); QVERIFY(source->isEnabled()); QCOMPARE(source->toPlainText(), "not-a-download"); QCOMPARE(destination->text(), temporary.path()); QCOMPARE(fileName->text(), "custom.zip");
+    source->setPlainText("https://example.invalid/a\nhttps://example.invalid/b"); QVERIFY(!fileName->isEnabled());
+    QVERIFY(dialog.findChild<QLabel *>("fileNameHint")->text().contains(QString::fromUtf8("批量")));
+    source->setPlainText("magnet:?xt=urn:btih:" + QString(40, '1')); QVERIFY(!fileName->isEnabled());
+    QVERIFY(dialog.findChild<QLabel *>("fileNameHint")->text().contains(QString::fromUtf8("磁力")));
+    source->setPlainText("  \nhttps://example.invalid/file.zip\n  "); QVERIFY(fileName->isEnabled());
+    source->setPlainText(QString("https://example.invalid/file.zip\n").repeated(201)); QTest::mouseClick(submit, Qt::LeftButton); QVERIFY(error->text().contains("1–200"));
+    source->setPlainText("https://example.invalid/file.zip"); error->clear();
+    dialog.resize(660, 600); QCOMPARE(dialog.size(), QSize(660, 600));
+    toggle->click(); scroll->ensureWidgetVisible(useProxy); QTest::mouseClick(useProxy, Qt::LeftButton);
+    QVERIFY(proxyUrl->isEnabled()); proxyUrl->setText("https://ui-test.example.workers.dev"); token->setText("ui-test-proxy-token");
+    toggle->click(); QVERIFY(useProxy->isChecked()); QVERIFY(!dialog.findChild<QWidget *>("proxyBody")->isVisible());
+    QCOMPARE(dialog.findChild<QLabel *>("proxyStatus")->text(), QString::fromUtf8("已启用"));
+    QCOMPARE(token->text(), "ui-test-proxy-token"); toggle->click();
+    QTest::qWait(50); scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum()); QTest::qWait(100);
+    QVERIFY(inside(token, scroll->viewport())); QVERIFY(inside(dialog.findChild<QPushButton *>("quickConnect"), scroll->viewport()));
+    QVERIFY(inside(submit, &dialog)); QVERIFY(inside(error, &dialog)); QCOMPARE(token->echoMode(), QLineEdit::Password);
+    proxyUrl->setFocus(); QTest::keyClick(proxyUrl, Qt::Key_Tab); QTRY_VERIFY(token->hasFocus());
+    QVERIFY(dialog.grab().save(screenshots() + "/proxy-expanded-660x600.png"));
+    QTest::mouseClick(dialog.findChild<QPushButton *>("cancelAdd"), Qt::LeftButton); QVERIFY(!dialog.isVisible());
+    QVERIFY(seedProxy(temporary.path()));
+    NewDownloadDialog saved(client, temporary.path()); saved.show();
+    QTRY_VERIFY(saved.findChild<QCheckBox *>("useProxy")->isChecked());
+    QVERIFY(saved.findChild<QToolButton *>("proxyToggle")->isChecked()); QVERIFY(saved.findChild<QWidget *>("proxyBody")->isVisible());
+    QCOMPARE(saved.findChild<QLabel *>("proxyStatus")->text(), QString::fromUtf8("已启用"));
+    QCOMPARE(saved.findChild<QLineEdit *>("proxyUrl")->text(), "https://ui-test.example.workers.dev");
+    QCOMPARE(saved.findChild<QLineEdit *>("proxyToken")->text(), "ui-test-proxy-token");
+    saved.close(); QSignalSpy stopped(&client, &BackendClient::stopped); client.stop(); QTRY_VERIFY_WITH_TIMEOUT(!stopped.isEmpty(), 15000);
 }
 
 void UiChecks::missingBackend()
 {
-    BackendClient client; MainWindow window(client); window.resize(1920, 1080); window.show();
-    client.start("Z:/does-not-exist/SimpleDownloader.Backend.exe");
-    QTRY_VERIFY(!window.findChild<QLabel *>("notice")->text().isEmpty());
-    QVERIFY(!window.findChild<QPushButton *>("newDownload")->isEnabled());
-    window.close();
-    QTRY_VERIFY(!window.isVisible());
+    QTemporaryDir temporary; BackendClient client; MainWindow window(client); window.resize(1100, 760); window.show();
+    client.start(temporary.filePath("missing-backend.exe"));
+    QTRY_COMPARE(window.findChild<QLabel *>("serviceStatus")->text(), QString::fromUtf8("下载服务不可用"));
+    QVERIFY(!window.findChild<QLabel *>("notice")->text().isEmpty());
+    QCOMPARE(window.findChild<QLabel *>("emptyTitle")->text(), QString::fromUtf8("下载服务暂不可用"));
+    QVERIFY(!window.findChild<QPushButton *>("newDownload")->isEnabled()); QVERIFY(!window.findChild<QPushButton *>("emptyAction")->isVisible());
+    QVERIFY(window.grab().save(screenshots() + "/missing-service-1100x760.png"));
+    window.close(); QTRY_VERIFY(!window.isVisible());
+}
+
+void UiChecks::disconnectedBackend()
+{
+    QTemporaryDir temporary; QVERIFY(temporary.isValid()); QVERIFY(seedHistory(temporary.path()));
+    BackendClient client; MainWindow window(client); window.resize(1100, 760); window.show(); const auto cleanup = stopOnExit(client);
+    client.start(qEnvironmentVariable("SD_TEST_BACKEND"), temporary.path());
+    auto *table = window.findChild<QTableView *>("downloadTable"); QTRY_COMPARE(table->model()->rowCount(), 4); table->selectRow(0);
+    const auto directory = window.findChild<QLineEdit *>("detailDirectory")->text();
+    const DWORD child = testBackendProcess(); QVERIFY2(child != 0, "Expected exactly one backend owned by this test process");
+    const HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, child); QVERIFY(process != nullptr);
+    const bool terminated = TerminateProcess(process, 99) != 0; CloseHandle(process); QVERIFY(terminated);
+    QTRY_COMPARE(window.findChild<QLabel *>("serviceStatus")->text(), QString::fromUtf8("下载服务不可用"));
+    QCOMPARE(table->model()->rowCount(), 4); QCOMPARE(window.findChild<QLineEdit *>("detailDirectory")->text(), directory);
+    QVERIFY(window.findChild<QLabel *>("taskSummary")->text().contains(QString::fromUtf8("暂不更新")));
+    QCOMPARE(window.findChild<QLabel *>("speedValue")->text(), QString::fromUtf8("—"));
+    for (const auto *name : {"newDownload", "pauseAll", "resumeAll", "clearCompleted", "pauseTask", "resumeTask", "openFolder", "removeTask"})
+        QVERIFY2(!window.findChild<QPushButton *>(name)->isEnabled(), name);
+    QVERIFY(!window.findChild<QSpinBox *>("parallel")->isEnabled());
+    QVERIFY(window.grab().save(screenshots() + "/disconnected-service-1100x760.png"));
+    window.close(); QTRY_VERIFY(!window.isVisible());
 }
 
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
-    // The offscreen plugin has no Windows font discovery. Load the same system font
-    // explicitly so screenshots exercise real Chinese and Latin glyph metrics.
+    app.setQuitOnLastWindowClosed(false);
+    // Offscreen Windows has no font discovery; use real Chinese/Latin system glyphs.
     if (QFontDatabase::addApplicationFont(QDir(qEnvironmentVariable("WINDIR", "C:/Windows")).filePath("Fonts/msyh.ttc")) < 0)
-        qFatal("Cannot load Microsoft YaHei for 1080p screenshot verification");
+        qFatal("Cannot load Microsoft YaHei for screenshot verification");
     applyTheme(app);
     UiChecks checks; return QTest::qExec(&checks, argc, argv);
 }
