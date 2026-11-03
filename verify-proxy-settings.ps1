@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$assembly = [Reflection.Assembly]::LoadFrom((Join-Path $PSScriptRoot 'bin\Release\net8.0-windows\win-x64\SimpleDownloader.dll'))
+$assembly = [Reflection.Assembly]::LoadFrom((Join-Path $PSScriptRoot 'bin\Release\net8.0\SimpleDownloader.Backend.dll'))
 $store = $assembly.GetType('SimpleDownloader.ProxySettingsStore', $true)
 $save = $store.GetMethod('Save')
 $load = $store.GetMethod('Load')

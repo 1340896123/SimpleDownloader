@@ -1,18 +1,28 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
-    <UseWindowsForms>true</UseWindowsForms>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>SimpleDownloader</AssemblyName>
+    <AssemblyName>SimpleDownloader.Backend</AssemblyName>
+    <Version>1.0.1</Version>
     <ApplicationIcon>..\Thunder.ico</ApplicationIcon>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <PlatformTarget>x64</PlatformTarget>
+    <ThunderSdkDirectory Condition="'$(ThunderSdkDirectory)' == ''">$(MSBuildProjectDirectory)\..\SDK</ThunderSdkDirectory>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="engine\aria2c.exe" LogicalName="aria2c.exe" />
-    <PackageReference Include="Xunlei.Open.DlSdk" Version="1.0.3" />
-    <PackageReference Include="Xunlei.Open.DlSdk.Native.win-x64" Version="1.0.3" />
-    <EmbeddedResource Include="$(NuGetPackageRoot)xunlei.open.dlsdk.native.win-x64\1.0.3\runtimes\win-x64\native\dk.dll" LogicalName="xunlei-open-dk.dll" />
+    <Compile Include="Program.cs;DownloadQueue.cs;DownloadSource.cs;ThunderDownload.cs;ThunderNativeSdk.cs;TorrentManifest.cs;ProxySettingsStore.cs;CloudflareProxySetup.cs;UpdateClient.cs;backend\*.cs" />
+    <InternalsVisibleTo Include="SimpleDownloader.Checks" />
+    <EmbeddedResource Include="cloudflare-worker\worker.mjs" LogicalName="SimpleDownloader.CloudflareWorker.mjs" />
+    <Content Include="README.md;ThunderBtSdk.md" CopyToPublishDirectory="PreserveNewest" />
+    <PackageReference Include="BencodeNET" Version="4.0.0" />
+    <PackageReference Include="StreamJsonRpc" Version="2.26.150" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+    <Content Include="$(ThunderSdkDirectory)\**\*" Link="engine\thunder\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
+  <Target Name="CheckThunderRuntime" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(ThunderSdkDirectory)\DownloadSDK.dll')" Text="找不到迅雷运行库，请通过 ThunderSdkDirectory 指定本机 SDK 目录。" />
+  </Target>
 </Project>

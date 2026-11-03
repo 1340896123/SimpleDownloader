@@ -1,0 +1,24 @@
+# Imported by /etc/caddy/Caddyfile after the DNS record is authorized.
+sdown.123756.xyz {
+	root * /var/www/simpledownloader/current
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		Content-Security-Policy "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+	}
+	@mutable not path /downloads/* /latest.json
+	header @mutable Cache-Control "no-cache"
+	@feed path /latest.json
+	header @feed Cache-Control "no-store"
+	@packages path /downloads/*
+	header @packages {
+		Cache-Control "public, max-age=31536000, immutable"
+		Content-Disposition attachment
+	}
+	file_server
+	handle_errors {
+		header Cache-Control "no-store"
+		respond "{err.status_code} {err.status_text}" {err.status_code}
+	}
+}

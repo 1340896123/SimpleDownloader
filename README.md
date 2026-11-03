@@ -1,19 +1,76 @@
 # 简易下载器
 
-运行发布目录中的 `SimpleDownloader.exe`，输入 HTTP/HTTPS 或 magnet 链接，或者选择 `.torrent` 文件，再选择保存位置并开始下载。
+Windows 10 / 11 x64 发布页与安装包：[https://sdown.123756.xyz/](https://sdown.123756.xyz/)。当前版本 **1.0.1**。
 
-本程序使用 aria2 1.37.0，不使用迅雷下载引擎或会员加速。停止下载会保留下载文件及 aria2 控制文件；再次使用相同来源和保存位置可尝试续传。BT 资源的可用性取决于种子、节点和网络。完成后不继续做种。
+当前工作区已迁移为 **Qt 6 Widgets（C++17）界面 + .NET 8 后端**。`SimpleDownloader.exe` 是原生 Qt 桌面程序，使用 `QProcess` 启动同目录的 `SimpleDownloader.Backend.exe`。两者通过匿名标准输入 / 输出管道使用 **JSON-RPC 2.0** 通信，服务端采用 [Microsoft StreamJsonRpc](https://github.com/microsoft/vs-streamjsonrpc)，不监听网络端口。Qt 使用模型、筛选器和视图管理任务列表，参考 [qBittorrent](https://github.com/qbittorrent/qBittorrent/tree/master/src/gui) 的结构；下载协议和迅雷 SDK 保持原有实现。官网上的旧安装包未在此次本地改造中更新。
 
-程序首次运行会将内嵌的 aria2 解压到当前用户的 LocalAppData 目录。`engine` 目录中的 COPYING 和 LICENSE.OpenSSL 是下载引擎的许可证；aria2 源码及发布版可从 https://github.com/aria2/aria2 获取。
+`qt/` 包含窗口、对话框、列表模型及 Qt Test；`backend/` 包含 RPC 服务和单线程调度上下文。旧 WinForms 窗口、旧表单测试及旧界面自动化脚本归档在 `legacy/winforms/`，不参与构建或测试。运行时与后端检查均不再依赖 WinForms。
 
-Cloudflare 代理用于公网 HTTP/HTTPS 文件链接。勾选代理后输入 Worker 的 HTTPS 根地址和访问口令，磁力链接和种子请取消勾选。文件名默认使用链接最后一段，链接无法体现文件名时可手动填写。代理不支持内网或本机地址、IPv6 字面地址及需要登录态的文件。代理地址和口令会自动保存到 EXE 同目录的 `proxy.json`，口令由当前 Windows 账户加密，换账户或电脑时需要重新填写；程序目录必须可写。旧版的用户目录配置会在首次启动时迁移。Cloudflare Workers 的免费套餐有请求及资源限制，使用情况以 Cloudflare 控制台为准。
+主界面侧栏点击「检查更新」，可查看官网最新版本与更新说明；发现新版后点击「在浏览器中下载」，下载完成后关闭程序，再运行安装包。检查异步执行，可关闭取消，失败可重试，不影响现有下载。不会自动下载、安装或关闭应用。v1.0.0 没有更新入口，需先从发布页手动安装一次 v1.0.1 或更新版本。
 
-代理连接数可设置为 1 至 8，默认 4。程序会先检测文件大小和分段响应，只有至少 16 MiB 且确认支持分段时才启用并行连接，否则使用单连接。实际连接数、速度与源站、网络和 Cloudflare 限制有关；更多连接会产生更多 Worker 请求。
+所有下载统一使用本机迅雷原生 DownloadSDK，无需迅雷账号、App ID 或登录 token。支持 HTTP、HTTPS、FTP、magnet、`.torrent` 及 thunder 专用链接。HTTP/HTTPS/FTP 使用 P2SP 任务，磁力解析后自动创建 BT 任务；thunder 链接解码后按原始来源处理。文件扩展名不影响 HTTP/HTTPS/FTP 下载。
 
-选择“迅雷开放 SDK”可使用官方 HTTP/HTTPS P2SP 引擎。需要提供自己应用的 App ID 和短期登录 token；token 应由自己的安全服务使用 API Key 向迅雷签发，不能把 API Key 写入客户端。登录信息不会保存。此模式使用原始链接，不经过 Cloudflare 代理，不支持磁力和种子，不覆盖已存在的目标文件。窗口显示官方任务流量中的 P2P 接收字节数，只有该值大于零才能确认实际收到 P2P 数据。SDK 接入和 P2P 能力尚未使用真实凭据验证。
+运行发布目录内的 `SimpleDownloader.exe`，点击「新建下载」，填写来源和保存位置。可粘贴多行链接，也可一次选择多个种子文件；每次最多添加 200 个任务。磁力和种子下载其中全部文件，名称由种子决定。单个普通链接可自定义文件名，批量任务自动提取文件名。
 
-官方接入流程：https://open.xunlei.com/doc/download/guide/access-flow 。API Key 安全说明：https://open.xunlei.com/doc/download/best-practices/api-key-security 。
+下载管理界面提供全部任务、正在下载、等待 / 暂停、已完成和下载失败分类，以及文件名 / 来源搜索。列表显示各任务的状态、进度、速度和大小，选中任务可查看连接、P2P 流量、错误原因及保存位置。支持独立暂停、继续、重试、打开目录、移除记录，以及全部暂停 / 继续和清理已完成。`Ctrl+N` 新建任务，`Ctrl+F` 搜索，列表获得焦点时可用 `Delete` 移除非运行任务。
 
-Worker 源码和配置在 `cloudflare-worker` 目录。部署后通过 `wrangler secret put PROXY_TOKEN` 设置访问口令；源服务器必须允许 Cloudflare 访问，且需支持 Range 才能续传。文本、JSON、XML、JavaScript 和 SVG 类型不支持代理续传，以避免源站压缩导致的分段错误；可重新下载完整文件。
+默认同时下载 **3** 个任务，可在主界面调整为 **1–8** 个，超出上限按添加顺序排队。提高上限立即启动排队任务；降低上限会让已有下载继续，新任务等待空位。暂停中的任务释放引擎后才交还名额。重复保存目标会被拦截；独立进程还会检查普通文件和 BT 文件路径，避免并行写入相同文件。
 
-构建：`dotnet publish SimpleDownloader.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true`
+下载列表和并行数保存在 `%LOCALAPPDATA%\SimpleDownloader\downloads.json`。重新打开应用时，之前运行和排队的任务恢复为暂停状态，点击继续即可续传。每个任务保留创建时的代理配置快照，其中口令仍由当前 Windows 账户加密。移除和清理只删除列表记录，保留已下载文件和续传文件。
+
+迅雷引擎自动寻找 P2P 资源。界面显示下载进度、速度、连接数，以及**本次 P2P 接收字节、P2P 速度和其他来源接收字节**。只有 P2P 接收大于 0 才表示实际收到了节点数据；HTTP 链接能否获得 P2P 数据取决于资源共享情况和在线节点，0 字节时可继续从源站下载。连接数包含源站连接，不等同于 P2P 节点数。统计来自 SDK 的流量接口，不将普通 HTTP 流量计为 P2P。没有会员加速功能。
+
+暂停下载会保留 SDK 临时文件，使用原任务继续即可续传，请勿删除 `.td`、`.bt.xltd` 等文件。每次重新启动任务时，“本次”流量从新任务开始统计，已有文件的进度由引擎检查恢复。完整的目标文件已存在时，普通文件任务会提示更换名称或目录，避免覆盖。
+
+Cloudflare 代理选项保留，仅用于 HTTP/HTTPS 源站访问。下载仍由迅雷 SDK 执行，原始 URL 用作 P2SP 资源索引。输入 Worker 的 HTTPS 根地址和访问口令；代理地址和口令保存到 EXE 同目录的 `proxy.json`，口令使用当前 Windows 账户加密，旧版配置兼容。程序目录需可写。代理不支持内网地址、需要用户名密码或登录态的源文件；Worker 的请求及资源限制以 Cloudflare 控制台为准。连接调度由迅雷 SDK 管理，已移除 aria2 专用的代理连接数设置。
+
+「新建下载」窗口的 Cloudflare 选项右侧提供 **一键获取**：已有可用配置时直接复用；首次使用会准备连接组件，在默认浏览器打开 Cloudflare 官方 OAuth 授权，然后自动部署专用 Worker、生成访问口令、验证连接，并回填和保存两个输入框。无需手动复制 API Token。多个账户时可选择部署账户；新 Cloudflare 账户若尚未初始化 Workers，可通过连接窗口的控制台入口完成后重试。首次登录仍需用户在 Cloudflare 页面完成授权。
+
+自动部署使用 [Cloudflare 官方 workers-sdk / Wrangler](https://github.com/cloudflare/workers-sdk) 4.156.1，沿用其 OAuth PKCE、命名登录配置及部署接口，仅将该登录配置绑定到应用的数据目录。连接组件、部署记录及加密后的代理配置位于 `%LOCALAPPDATA%\SimpleDownloader\Cloudflare`。优先使用已安装的 Node.js（22.12 或更新版本）；缺少时自动下载 Node.js 24.16.0 官方 x64 发行包并核对 SHA-256，无需系统级安装。首次准备需要联网，过程中可以取消。
+
+每个账户创建一个独立命名的 Worker；部署失败或取消后重试会沿用原名称和口令。口令通过 Wrangler 的 secret 配置上传，临时 secret 文件会在正常完成、失败或取消时删除。代理验证使用带认证的 `/health`，兼容旧模板的认证检查。若已获得地址但当前网络无法访问 `workers.dev`，界面会保留地址与口令并提示检查网络 / 绑定自定义域名，暂不自动启用代理。
+
+**必须保留 EXE 旁的 `engine\thunder` 目录。** 运行库来自项目旁的 `..\SDK`，当前适配 2026-01-25 的 Windows x64 版本，并校验 DLL 哈希。每个任务的 SDK 在独立工作进程中运行，配置和种子缓存按稳定的任务标识隔离在 `%LOCALAPPDATA%\SimpleDownloader\ThunderBt` 下，避免多个引擎争用配置。关闭主窗口会暂停全部任务并等待工作进程退出，再保存列表；取消操作有 10 秒退出上限。
+
+构建需要 Windows x64、.NET 8 或更新 SDK、Visual Studio C++ 桌面开发工具、CMake、Ninja 与 Qt 6.8+ MSVC x64 SDK。首次可以使用 Python 和 [aqtinstall](https://github.com/miurahr/aqtinstall) 在 `obj` 内准备 Qt，不修改系统 Qt 安装：
+
+```powershell
+.\setup-qt.ps1
+.\build-qt.ps1
+.\bin\qt\SimpleDownloader.exe
+```
+
+已有 Qt SDK 时使用 `-QtDirectory 'C:\Qt\6.8.3\msvc2022_64'` 或环境变量 `QT_ROOT_DIR`。可用 `-ThunderSdkDirectory 'SDK 完整目录'` 指定迅雷运行库，`-OutputDirectory` 指定发布目录。构建脚本默认执行 **1920×1080、100% 缩放**的 Qt Test，并生成包含 Qt DLL、平台插件、应用本地 MSVC CRT、独立 .NET 后端及迅雷引擎的 `bin\qt`；须保留整个目录。`-SkipTests` 可只构建。单独 `dotnet publish` 仅生成后端，不生成桌面界面。种子仍使用 [BencodeNET](https://github.com/Krusen/BencodeNET) 4.0.0 解析。
+
+生成 Windows 10/11 x64 中文安装包（需要 .NET 8 或更新的 SDK，以及 [NSIS 3](https://github.com/NSIS-Dev/nsis)）：
+
+```powershell
+.\build-installer.ps1
+```
+
+产物为 `bin\installer\SimpleDownloader-Setup-1.0.1-win-x64.exe`，旁边附带 SHA-256 校验文件。安装包包含 Qt 界面和运行库、.NET 运行时和迅雷引擎，默认安装到 `%LOCALAPPDATA%\Programs\SimpleDownloader`，无需管理员权限，提供开始菜单、可选桌面快捷方式和系统卸载入口。卸载只删除随包安装的文件，保留代理配置、下载文件及引擎缓存。可用 `-QtDirectory`、`-Version 1.0.2`、`-ThunderSdkDirectory "SDK 目录"`、`-Makensis "makensis.exe 路径"` 自定义构建。使用 `-PublishedDirectory bin\qt` 可打包已验证的 Qt + .NET 发布目录；会核对前后端版本并排除 `proxy.json` 等用户配置。
+
+集成验证：
+
+```powershell
+dotnet run --project checks\SimpleDownloader.Checks.csproj -c Release -- .
+python checks\rpc_checks.py bin\qt\SimpleDownloader.Backend.exe
+python verify-thunder-http.py bin\qt\SimpleDownloader.Backend.exe
+python verify-thunder-bt.py bin\qt\SimpleDownloader.Backend.exe
+python verify-thunder-ftp.py bin\qt\SimpleDownloader.Backend.exe
+.\verify-thunder-ui.ps1
+```
+
+HTTP 测试检查重定向、自定义名称、停止续传、thunder 链接和 HTTPS；BT 测试用本机标准 tracker 与 aria2 做种，检查真实 P2P 字节、停止续传和最终 SHA-256。`engine\aria2c.exe` 仅为测试提供独立做种端，不参与应用下载，也不嵌入或发布到运行包。FTP 测试使用 pyftpdlib，依赖安装方式见测试脚本。`verify-thunder-proxy.ps1` 可使用已有的加密配置验证真实 Worker 代理；脚本不输出口令。SDK 的接口布局和验证依据见 `ThunderBtSdk.md`。
+
+`checks` 无额外 .NET 测试框架依赖，使用后端同步上下文验证调度、并行数调整、暂停 / 继续 / 重试、旧进度回调隔离、列表和加密代理快照恢复，并通过本机 HTTP Range 服务运行 3 个真实 SDK 任务，核对文件互斥、独立暂停、自动补位、续传和 SHA-256。`--no-downloads` 跳过真实 SDK 任务。`checks/rpc_checks.py` 从发布后的独立后端验证 JSON-RPC、批量校验、真实并行下载、断开管道后的关闭保存与暂停恢复。
+
+Qt Test 使用明确配置为 **1920×1080** 的虚拟桌面，加载系统微软雅黑字体，并启动真实 .NET 后端，验证搜索、分类、操作状态、新建校验、BT 文件名禁用、移除记录、并行数持久化、服务缺失提示和关闭保存。只覆盖 1080P，不执行其他分辨率或 DPI 测试。截图位于 `obj\ui-review-1080p`，文字结果位于 `obj\qt-build\qt\ui-1080p-results.txt`。测试记录和下载文件使用隔离临时目录。`verify-thunder-ui.ps1 -IncludeDownloads` 或 `smoke-test.ps1` 可执行完整迁移验证。
+
+Cloudflare 后端检查覆盖账户选择、模拟授权与部署、失败重试、取消清理、已有代理复用和加密存储。`--cloudflare-tools` 准备真实官方 CLI 并对内嵌 Worker 执行 `deploy --dry-run`，检查实际 CLI 兼容性，不创建云端资源。Worker 请求与健康检查可用 `node --test cloudflare-worker\worker.test.mjs` 验证。实际浏览器授权与云端部署须由用户在应用中连接账户后执行。
+
+Qt 界面保留分类列表与按任务状态启用操作的行为；Cloudflare 进度通过 JSON-RPC 通知更新，多账户选择使用标准双向 RPC 请求，取消使用 StreamJsonRpc 支持的 `$/cancelRequest`。关闭主窗口时先关闭输入管道，后端取消连接流程、暂停下载并保存历史，然后退出。
+
+检查更新使用官网 `https://sdown.123756.xyz/latest.json`，校验稳定版本、平台、版本化官方下载地址及元数据；使用默认 TLS 验证，禁止跳转，响应上限 64 KiB，20 秒超时。版本来自程序集，安装包与站点构建默认从 csproj 读取，并核对实际应用/安装包的内部版本。设计参考 [Velopack SimpleWebSource](https://github.com/velopack/velopack/blob/develop/src/lib-csharp/Sources/SimpleWebSource.cs) 与 [UpdateManager](https://github.com/velopack/velopack/blob/develop/src/lib-csharp/UpdateManager.cs) 对检查、下载和安装的分离；保留现有 NSIS 安装流程，不增加更新协议或运行时依赖。
+
+后端默认检查涵盖更新版本比较、错误数据与站外链接拦截、超时和取消；仅验证真实官网更新信息使用 `--updates-live`。Qt 更新对话框通过 RPC 调用同一个 UpdateClient；关闭窗口会取消正在进行的检查。第三方组件和 Qt 动态链接许可说明见 `THIRD-PARTY-NOTICES.md` 与 `licenses/`。

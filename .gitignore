@@ -5,3 +5,6 @@ node_modules/
 .wrangler/
 .dev.vars*
 proxy.json
+__pycache__/
+*.pyc
+aqtinstall.log

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#087f75">
+  <meta name="description" content="简易下载器，为 Windows 打造的下载管理工具。支持链接、磁力与种子，批量添加、并行下载、暂停续传，无需登录迅雷账号。">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="简易下载器 — 下载这件事，简单一点。">
+  <meta property="og:description" content="链接、磁力、种子，一个地方管理。立即下载 Windows 版。">
+  <title>简易下载器 — 下载这件事，简单一点。</title>
+  <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <header class="header wrap">
+    <a class="brand" href="#" aria-label="简易下载器首页"><img src="assets/mark.svg" width="36" height="36" alt=""><span>简易下载器<span class="brand-en">SIMPLE DOWNLOADER</span></span></a>
+    <nav aria-label="主导航"><a href="#features">功能</a><a href="#guide">使用指南</a><a class="nav-download" href="#download">下载 Windows 版 <span aria-hidden="true">↗</span></a></nav>
+  </header>
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="eyebrow"><span class="status-dot" aria-hidden="true"></span> 为 Windows 打造的下载工具</div>
+      <h1 id="hero-title">下载这件事，<br><span>简单一点。</span></h1>
+      <p class="hero-copy">链接、磁力、种子，一个地方管理。<br class="desktop-break">把任务交给下载器，让进度一目了然。</p>
+      <div class="hero-actions"><a class="button primary" href="{{DOWNLOAD_PATH}}" download><svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" d="m3 5 8-1v7H3zm10-1.3L22 2.5V11h-9zM3 13h8v7l-8-1zm10 0h9v8.5l-9-1.2z"/></svg>下载 Windows 版<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4"/></svg></a><a class="text-link" href="#features">了解它能做什么 <span aria-hidden="true">↓</span></a></div>
+      <p class="release-meta">v{{VERSION}} <span>·</span> Windows 10 / 11 <span>·</span> 64 位 <span>·</span> {{SIZE}}</p>
+      <figure class="product-preview">
+        <div class="preview-top"><div class="window-dots" aria-hidden="true"><i></i><i></i><i></i></div><span>所有下载，都有条不紊。</span><span class="preview-tag">WINDOWS</span></div>
+        <img src="assets/app-preview.webp" alt="简易下载器实际界面：左侧按状态分类，右侧显示每个任务的名称、状态、下载进度、速度和大小。" width="1179" height="526" fetchpriority="high">
+        <figcaption>实际应用界面 · 示例任务</figcaption>
+      </figure>
+      <div class="protocols" aria-label="支持的下载来源"><span>一个下载器，多种来源</span><ul><li>HTTPS</li><li>HTTP</li><li>FTP</li><li>Magnet</li><li>BitTorrent</li><li>Thunder</li></ul></div>
+    </section>
+    <section id="features" class="features wrap" aria-labelledby="features-title">
+      <div class="section-heading"><p class="section-label">少一点繁琐，多一点从容</p><h2 id="features-title">专注下载，也照顾细节。</h2><p>从添加第一个链接，到打开最后一个文件，<br>常用的操作都在顺手的位置。</p></div>
+      <div class="feature-grid">
+        <article class="feature-card wide"><div class="feature-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16M8 3v4m8 3v4m-5 3v4"/></svg></div><h3>多个任务，按你的节奏来。</h3><p>同时下载 1–8 个任务，其余自动排队。独立暂停、继续或重试，也可以一键暂停全部下载。</p><div class="queue-demo" aria-hidden="true"><div><span class="mini-file">↓</span><span>项目资料.zip<small>正在下载</small></span><span class="mini-progress"><i></i></span></div><div><span class="mini-file">Ⅱ</span><span>学习视频.mp4<small>已暂停，随时继续</small></span><span class="mini-state">暂停</span></div><div><span class="mini-file">↳</span><span>设计素材.7z<small>自动排队</small></span><span class="mini-state">等待中</span></div></div><p class="demo-caption">任务状态示意</p></article>
+        <article class="feature-card"><div class="feature-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2m3 6a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/></svg></div><h3>一次添加，一起安排。</h3><p>粘贴多行链接，或选择多个种子文件。每次最多添加 200 个任务，省去重复操作。</p><div class="source-tags" aria-hidden="true"><span>https://…</span><span>magnet:?…</span><span>file.torrent</span><span>thunder://…</span></div></article>
+        <article class="feature-card"><div class="feature-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16v14H4zM8 7V3h8v4m-8 6h8m-8 4h5"/></svg></div><h3>暂停之后，接着下载。</h3><p>保留任务记录与续传文件。再次打开应用，找到原任务，点击继续即可恢复下载。</p></article>
+        <article class="feature-card"><div class="feature-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5M8 10.5h5"/></svg></div><h3>不用翻找，快速定位。</h3><p>按下载状态分类，用文件名或来源搜索。完成后打开目录，文件就在眼前。</p></article>
+        <article class="feature-card"><div class="feature-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 8 4v6c0 5-8 8-8 8s-8-3-8-8V7zm-4 9 3 3 5-6"/></svg></div><h3>打开就用，无需登录。</h3><p>使用迅雷原生下载引擎，无需迅雷账号。安装包已包含运行时和引擎，安装后即可开始。</p></article>
+      </div>
+      <p class="feature-note">支持查看真实 P2P 接收流量；可用速度取决于源站、网络及在线资源节点。</p>
+    </section>
+    <section id="guide" class="guide wrap" aria-labelledby="guide-title">
+      <div class="section-heading"><p class="section-label">从这里开始</p><h2 id="guide-title">三步，开始你的下载。</h2></div>
+      <ol class="steps"><li><span class="step-number">01</span><h3>下载并安装</h3><p>获取 Windows x64 安装包，按向导安装。默认安装到当前用户目录，无需管理员权限。</p></li><li><span class="step-number">02</span><h3>添加链接或种子</h3><p>点击「新建下载」，粘贴链接或选择种子文件，然后选择保存位置。</p><kbd>Ctrl + N</kbd></li><li><span class="step-number">03</span><h3>让下载有序进行</h3><p>查看任务进度，按需暂停、继续。下载完成后，点击「打开目录」查看文件。</p><kbd>Ctrl + F 搜索</kbd></li></ol>
+    </section>
+    <section class="faq wrap" aria-labelledby="faq-title"><div><p class="section-label">你可能想知道</p><h2 id="faq-title">几个常见问题。</h2></div><div class="faq-list">
+      <details><summary>支持哪些 Windows 版本？</summary><p>支持 Windows 10 / 11 64 位（x64）。安装包内已包含 .NET 运行时和下载引擎，无需单独安装运行环境。</p></details>
+      <details><summary>如何检查更新？</summary><p>在主界面左侧点击「检查更新」，即可查看官网最新版本与更新说明。有新版时点击「在浏览器中下载」，下载后关闭程序，再运行安装包。使用 v1.0.0 的用户需先从本页手动安装一次新版，即可获得此入口。</p></details>
+      <details><summary>需要迅雷账号或会员吗？</summary><p>无需登录迅雷账号。下载由本机迅雷原生 DownloadSDK 执行，没有会员加速功能。实际速度取决于下载来源、网络和资源共享情况。</p></details>
+      <details><summary>关闭应用后，还能继续下载吗？</summary><p>关闭主窗口会暂停任务并保存列表。下次打开后，点击原任务的「继续下载」即可续传。请保留下载目录中的 .td、.bt.xltd 等临时文件。</p></details>
+      <details><summary>移除任务会删除下载的文件吗？</summary><p>不会。「移除记录」和「清理已完成」只整理列表，保留下载文件与续传文件。文件可以在保存目录中自行管理。</p></details>
+      <details><summary>Cloudflare 代理如何使用？</summary><p>在「新建下载」中启用 Cloudflare 选项，点击「一键获取」，在 Cloudflare 官方页面授权后完成配置。代理只用于 HTTP / HTTPS 源站访问，可用性受 Cloudflare 账户和网络条件影响。</p></details>
+    </div></section>
+    <section id="download" class="download-section wrap" aria-labelledby="download-title"><div class="download-panel"><div class="download-copy"><p class="section-label">准备好了，就开始吧</p><h2 id="download-title">下一次下载，<br>从简单开始。</h2><p>简易下载器 v{{VERSION}}<br>Windows 10 / 11 · x64 · {{SIZE}}</p></div><div class="download-card"><span class="file-label">WINDOWS 安装包</span><h3>简易下载器</h3><p class="package-detail">包含运行时与下载引擎</p><a class="button primary" href="{{DOWNLOAD_PATH}}" download><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4"/></svg>下载 v{{VERSION}}</a><p class="package-meta">发布于 {{PUBLISHED_DATE}} · 无需管理员权限</p><div class="checksum"><span>SHA-256 校验</span><button type="button" id="copy-hash" data-hash="{{SHA256}}">复制校验值</button><code id="release-hash">{{SHA256}}</code><a href="{{DOWNLOAD_PATH}}.sha256" download>下载校验文件 <span aria-hidden="true">↗</span></a><span id="copy-status" class="copy-status" role="status" aria-live="polite"></span></div></div></div></section>
+  </main>
+  <footer class="footer wrap"><a class="brand" href="#"><img src="assets/mark.svg" width="30" height="30" alt=""><span>简易下载器</span></a><p>为 Windows 打造，让下载回归简单。</p><a href="#guide">使用指南 <span aria-hidden="true">↗</span></a></footer>
+</body>
+</html>

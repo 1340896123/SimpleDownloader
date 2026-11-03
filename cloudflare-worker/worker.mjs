@@ -20,6 +20,11 @@ export default {
     if (request.headers.get('Authorization') !== `Bearer ${env.PROXY_TOKEN.trim()}`) return new Response('Unauthorized', { status: 401 });
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405, headers: { Allow: 'GET, HEAD' } });
     const incoming = new URL(request.url);
+    if (incoming.pathname === '/health') {
+      return new Response(request.method === 'HEAD' ? null : JSON.stringify({ service: 'simple-downloader-proxy', version: 1 }), {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' }
+      });
+    }
     if (incoming.pathname !== '/download') return new Response('Not found', { status: 404 });
     let target;
     try { target = new URL(incoming.searchParams.get('url')); } catch { return new Response('Invalid URL', { status: 400 }); }

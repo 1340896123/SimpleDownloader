@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>SimpleDownloader.Checks</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="BackendChecks.cs;BackendCloudflareChecks.cs;BackendUpdateChecks.cs" />
+    <ProjectReference Include="..\SimpleDownloader.csproj" />
+  </ItemGroup>
+</Project>

@@ -12,6 +12,18 @@ test('requires a configured token and valid authorization', async () => {
   assert.equal((await worker.fetch(new Request(url), env)).status, 401);
 });
 
+test('authenticated health check identifies the proxy without fetching an upstream', async () => {
+  const health = 'https://proxy.example/health';
+  assert.equal((await worker.fetch(new Request(health), env)).status, 401);
+  const result = await worker.fetch(new Request(health, { headers: { Authorization: 'Bearer test-token' } }), env);
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { service: 'simple-downloader-proxy', version: 1 });
+  assert.equal(result.headers.get('cache-control'), 'private, no-store');
+  const head = await worker.fetch(new Request(health, { method: 'HEAD', headers: { Authorization: 'Bearer test-token' } }), env);
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), '');
+});
+
 test('rejects local addresses and embedded credentials', async () => {
   for (const input of ['http://127.0.0.1/file', 'http://192.168.1.1/file', 'https://localhost/file', 'https://[::1]/file', 'https://user:pass@example.com/file']) {
     const bad = `https://proxy.example/download?url=${encodeURIComponent(input)}`;
