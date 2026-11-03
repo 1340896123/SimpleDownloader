@@ -9,6 +9,7 @@ class QPushButton;
 class QCheckBox;
 class QComboBox;
 class QProgressBar;
+class QToolButton;
 
 class NewDownloadDialog : public QDialog
 {
@@ -24,8 +25,10 @@ private:
     QPlainTextEdit *source;
     QLineEdit *destination, *fileName, *proxyUrl, *proxyToken;
     QCheckBox *useProxy;
-    QLabel *hint, *error;
-    QPushButton *submit, *quickConnect;
+    QLabel *hint, *error, *nameHint, *proxyStatus;
+    QWidget *formBody, *proxyBody;
+    QToolButton *proxyToggle;
+    QPushButton *submit, *quickConnect, *cancelAdd;
     bool busy = false;
     void refreshInputs();
     void addDownloads();

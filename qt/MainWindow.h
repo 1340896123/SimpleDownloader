@@ -11,6 +11,7 @@ class QPushButton;
 class QSpinBox;
 class QStackedWidget;
 class QTableView;
+class QToolButton;
 
 class MainWindow : public QMainWindow
 {
@@ -29,12 +30,17 @@ private:
     QStackedWidget *stack;
     QLineEdit *search;
     QSpinBox *parallel;
-    QLabel *heading, *summary, *notice, *speedValue, *runningValue, *doneValue, *detailTitle, *footer;
+    QLabel *heading, *summary, *notice, *speedValue, *runningValue, *doneValue, *failedValue, *detailTitle, *footer;
+    QLabel *emptyTitle, *emptyHint, *selectionHint;
+    QLineEdit *detailName, *detailDirectory, *detailSource, *detailError;
+    QWidget *detailBody, *errorRow;
+    QToolButton *transferToggle;
     QPlainTextEdit *details;
-    QPushButton *add, *pause, *resume, *remove, *folder, *pauseAll, *resumeAll, *clear;
+    QPushButton *add, *pause, *resume, *remove, *folder, *pauseAll, *resumeAll, *clear, *emptyAction, *emptySecondary;
     QList<QPushButton *> navigation;
     QString defaultDirectory, version;
-    bool fetching = false, closing = false, shutdownComplete = false, available = false;
+    bool fetching = false, closing = false, shutdownComplete = false, available = false, serviceFailed = false;
+    int currentCategory = 0;
     QJsonObject selected() const;
     void applyState(const QJsonObject &state);
     void updateSelection();

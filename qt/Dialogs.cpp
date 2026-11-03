@@ -10,6 +10,8 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QToolButton>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -32,32 +34,41 @@ QPushButton *button(const QString &text, const QString &name, bool primary = fal
 
 NewDownloadDialog::NewDownloadDialog(BackendClient &backend, const QString &directory, QWidget *parent) : QDialog(parent), client(backend)
 {
-    setObjectName("newDownloadDialog"); setWindowTitle(tr("新建下载 · 简易下载器")); resize(720, 800); setMinimumSize(660, 740);
-    auto *layout = new QVBoxLayout(this); layout->setContentsMargins(28, 24, 28, 24); layout->setSpacing(12);
+    setObjectName("newDownloadDialog"); setWindowTitle(tr("新建下载 · 简易下载器")); resize(720, 660); setMinimumSize(660, 600);
+    auto *layout = new QVBoxLayout(this); layout->setContentsMargins(24, 20, 24, 20); layout->setSpacing(12);
     layout->addWidget(label(tr("新建下载"), "title"));
-    layout->addWidget(label(tr("添加链接或种子文件，任务将自动开始；超出并行上限时排队。"), "muted"));
-    source = new QPlainTextEdit; source->setObjectName("source"); source->setAccessibleName(tr("下载来源")); source->setPlaceholderText(tr("在此粘贴下载链接，每行一个；也可以选择多个 .torrent 文件")); source->setMinimumHeight(110); source->setMaximumHeight(170);
-    auto *sourceLabel = label(tr("下载来源")); sourceLabel->setBuddy(source); layout->addWidget(sourceLabel); layout->addWidget(source, 1);
+    layout->addWidget(label(tr("添加后自动开始下载，超出同时下载上限时自动排队。"), "muted"));
+    auto *scroll = new QScrollArea; scroll->setObjectName("downloadFormScroll"); scroll->setFrameShape(QFrame::NoFrame); scroll->setWidgetResizable(true); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    formBody = new QWidget; auto *form = new QVBoxLayout(formBody); form->setContentsMargins(0, 0, 8, 0); form->setSpacing(8);
+    source = new QPlainTextEdit; source->setObjectName("source"); source->setAccessibleName(tr("下载来源")); source->setPlaceholderText(tr("粘贴下载链接，每行一个；也可以选择 .torrent 文件")); source->setMinimumHeight(100); source->setMaximumHeight(140);
+    auto *sourceLabel = label(tr("下载来源")); sourceLabel->setBuddy(source); form->addWidget(sourceLabel); form->addWidget(source);
     auto *sourceTools = new QHBoxLayout; hint = label(tr("支持 HTTP、HTTPS、FTP、magnet、thunder 和 .torrent"), "muted"); sourceTools->addWidget(hint, 1);
-    auto *torrent = button(tr("选择种子"), "chooseTorrent"); sourceTools->addWidget(torrent); layout->addLayout(sourceTools);
+    auto *torrent = button(tr("选择种子"), "chooseTorrent"); sourceTools->addWidget(torrent); form->addLayout(sourceTools);
     destination = input("destination", tr("保存位置")); destination->setText(directory);
-    auto *destinationLabel = label(tr("保存位置")); destinationLabel->setBuddy(destination); layout->addWidget(destinationLabel);
-    auto *pathRow = new QHBoxLayout; pathRow->addWidget(destination, 1); auto *browse = button(tr("选择目录"), "chooseDirectory"); pathRow->addWidget(browse); layout->addLayout(pathRow);
+    auto *destinationLabel = label(tr("保存位置")); destinationLabel->setBuddy(destination); form->addWidget(destinationLabel);
+    auto *pathRow = new QHBoxLayout; pathRow->addWidget(destination, 1); auto *browse = button(tr("选择目录"), "chooseDirectory"); pathRow->addWidget(browse); form->addLayout(pathRow);
     fileName = input("fileName", tr("文件名（可选）")); fileName->setPlaceholderText(tr("留空时从下载来源自动获取"));
-    auto *nameLabel = label(tr("文件名（可选）")); nameLabel->setBuddy(fileName); layout->addWidget(nameLabel); layout->addWidget(fileName);
+    auto *nameLabel = label(tr("文件名（可选）")); nameLabel->setBuddy(fileName); form->addWidget(nameLabel); form->addWidget(fileName);
+    nameHint = label(tr("单个普通链接可自定义文件名。"), "muted"); nameHint->setObjectName("fileNameHint"); form->addWidget(nameHint);
+    auto *proxyHeader = new QHBoxLayout; proxyToggle = new QToolButton; proxyToggle->setObjectName("proxyToggle"); proxyToggle->setText(tr("Cloudflare 代理（可选）")); proxyToggle->setAccessibleName(tr("展开或收起 Cloudflare 代理设置"));
+    proxyToggle->setCheckable(true); proxyToggle->setArrowType(Qt::RightArrow); proxyToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon); proxyToggle->setCursor(Qt::PointingHandCursor); proxyHeader->addWidget(proxyToggle);
+    proxyStatus = label(tr("未启用"), "muted"); proxyStatus->setObjectName("proxyStatus"); proxyHeader->addWidget(proxyStatus); proxyHeader->addStretch(); form->addLayout(proxyHeader);
+    proxyBody = new QWidget; proxyBody->setObjectName("proxyBody"); auto *proxyLayout = new QVBoxLayout(proxyBody); proxyLayout->setContentsMargins(0, 0, 0, 0); proxyLayout->setSpacing(8);
     auto *proxyRow = new QHBoxLayout; useProxy = new QCheckBox(tr("使用 Cloudflare 代理")); useProxy->setObjectName("useProxy"); proxyRow->addWidget(useProxy); proxyRow->addStretch();
-    quickConnect = button(tr("一键获取"), "quickConnect"); proxyRow->addWidget(quickConnect); layout->addLayout(proxyRow);
-    auto *proxyForm = new QFormLayout; proxyForm->setSpacing(10);
+    quickConnect = button(tr("一键获取"), "quickConnect"); proxyRow->addWidget(quickConnect); proxyLayout->addLayout(proxyRow);
+    auto *proxyForm = new QFormLayout; proxyForm->setSpacing(8);
     proxyUrl = input("proxyUrl", tr("代理地址")); proxyUrl->setPlaceholderText("https://example.workers.dev");
     proxyToken = input("proxyToken", tr("访问口令")); proxyToken->setEchoMode(QLineEdit::Password);
-    proxyForm->addRow(tr("代理地址"), proxyUrl); proxyForm->addRow(tr("访问口令"), proxyToken); layout->addLayout(proxyForm);
-    layout->addWidget(label(tr("代理仅用于 HTTP / HTTPS。首次一键获取需在浏览器授权 Cloudflare。"), "muted"));
-    error = label("", "error"); error->setObjectName("addError"); error->setAccessibleName(tr("新建下载提示")); error->setMinimumHeight(42); layout->addWidget(error);
-    auto *actions = new QHBoxLayout; actions->addStretch(); auto *cancel = button(tr("取消"), "cancelAdd"); submit = button(tr("添加下载"), "submitDownload", true); actions->addWidget(cancel); actions->addWidget(submit); layout->addLayout(actions);
-    connect(cancel, &QPushButton::clicked, this, &NewDownloadDialog::reject);
+    proxyForm->addRow(tr("代理地址"), proxyUrl); proxyForm->addRow(tr("访问口令"), proxyToken); proxyLayout->addLayout(proxyForm);
+    proxyLayout->addWidget(label(tr("仅用于 HTTP / HTTPS。首次一键获取需在浏览器授权 Cloudflare。"), "muted")); form->addWidget(proxyBody); proxyBody->hide(); form->addStretch();
+    scroll->setWidget(formBody); layout->addWidget(scroll, 1);
+    error = label("", "error"); error->setObjectName("addError"); error->setAccessibleName(tr("新建下载提示")); error->setMinimumHeight(24); layout->addWidget(error);
+    auto *actions = new QHBoxLayout; actions->addStretch(); cancelAdd = button(tr("取消"), "cancelAdd"); submit = button(tr("添加下载"), "submitDownload", true); actions->addWidget(cancelAdd); actions->addWidget(submit); layout->addLayout(actions);
+    connect(proxyToggle, &QToolButton::toggled, this, [this](bool expanded) { proxyToggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow); proxyBody->setVisible(expanded); });
+    connect(cancelAdd, &QPushButton::clicked, this, &NewDownloadDialog::reject);
     connect(submit, &QPushButton::clicked, this, &NewDownloadDialog::addDownloads);
     connect(source, &QPlainTextEdit::textChanged, this, &NewDownloadDialog::refreshInputs);
-    connect(useProxy, &QCheckBox::toggled, this, &NewDownloadDialog::refreshInputs);
+    connect(useProxy, &QCheckBox::toggled, this, [this](bool enabled) { if (enabled) proxyToggle->setChecked(true); refreshInputs(); });
     connect(browse, &QPushButton::clicked, this, [this] { const auto path = QFileDialog::getExistingDirectory(this, tr("选择保存目录"), destination->text()); if (!path.isEmpty()) destination->setText(path); });
     connect(torrent, &QPushButton::clicked, this, [this] { const auto paths = QFileDialog::getOpenFileNames(this, tr("选择种子文件"), {}, tr("种子文件 (*.torrent)")); if (!paths.isEmpty()) source->setPlainText(paths.join('\n')); });
     connect(quickConnect, &QPushButton::clicked, this, [this] {
@@ -68,7 +79,7 @@ NewDownloadDialog::NewDownloadDialog(BackendClient &backend, const QString &dire
         }); dialog->open();
     });
     client.call("proxy.get", {}, this, [this](const QJsonValue &result, const QString &message) {
-        if (!message.isEmpty()) { error->setText(tr("无法读取代理配置，请重新填写。")); return; }
+        if (!message.isEmpty()) { error->setText(tr("无法读取代理配置，可继续普通下载，或展开代理设置后重新填写。")); return; }
         const auto connection = result.toObject(); proxyUrl->setText(connection["url"].toString()); proxyToken->setText(connection["token"].toString());
         useProxy->setChecked(!proxyUrl->text().isEmpty() && !proxyToken->text().isEmpty());
     });
@@ -77,10 +88,13 @@ NewDownloadDialog::NewDownloadDialog(BackendClient &backend, const QString &dire
 
 void NewDownloadDialog::refreshInputs()
 {
-    const auto sources = source->toPlainText().split('\n', Qt::SkipEmptyParts); const auto value = sources.value(0).trimmed();
-    fileName->setEnabled(sources.size() <= 1 && !value.startsWith("magnet:", Qt::CaseInsensitive) && !value.endsWith(".torrent", Qt::CaseInsensitive));
+    QStringList sources; for (const auto &line : source->toPlainText().split('\n')) if (!line.trimmed().isEmpty()) sources << line.trimmed();
+    const auto value = sources.value(0); const bool automaticName = sources.size() > 1 || value.startsWith("magnet:", Qt::CaseInsensitive) || value.endsWith(".torrent", Qt::CaseInsensitive);
+    fileName->setEnabled(!automaticName);
     proxyUrl->setEnabled(useProxy->isChecked()); proxyToken->setEnabled(useProxy->isChecked());
-    hint->setText(sources.size() > 1 ? tr("已识别 %1 个来源，批量任务自动获取文件名。").arg(sources.size()) : tr("支持 HTTP、HTTPS、FTP、magnet、thunder 和 .torrent"));
+    proxyStatus->setText(useProxy->isChecked() ? tr("已启用") : tr("未启用"));
+    hint->setText(sources.size() > 1 ? tr("已输入 %1 个来源，每次最多添加 200 个。").arg(sources.size()) : tr("支持 HTTP、HTTPS、FTP、magnet、thunder 和 .torrent"));
+    nameHint->setText(sources.size() > 1 ? tr("批量任务分别自动获取文件名。") : automaticName ? tr("磁力和种子任务使用资源中的文件名。") : tr("单个普通链接可自定义文件名。"));
 }
 
 void NewDownloadDialog::addDownloads()
@@ -89,13 +103,14 @@ void NewDownloadDialog::addDownloads()
     QJsonArray sources; for (const auto &line : source->toPlainText().split('\n')) if (!line.trimmed().isEmpty()) sources.append(line.trimmed());
     if (sources.isEmpty() || sources.size() > 200) { error->setText(tr("一次请添加 1–200 个下载来源。")); source->setFocus(); return; }
     if (destination->text().trimmed().isEmpty()) { error->setText(tr("请选择保存位置。")); destination->setFocus(); return; }
-    busy = true; submit->setEnabled(false); quickConnect->setEnabled(false); error->setText(tr("正在添加任务…"));
-    QJsonObject options { {"sources", sources}, {"directory", destination->text().trimmed()}, {"fileName", fileName->isEnabled() ? fileName->text() : ""},
+    const QString submittedDirectory = destination->text().trimmed();
+    QJsonObject options { {"sources", sources}, {"directory", submittedDirectory}, {"fileName", fileName->isEnabled() ? fileName->text() : ""},
         {"useProxy", useProxy->isChecked()}, {"proxyUrl", proxyUrl->text().trimmed()}, {"proxyToken", proxyToken->text()} };
-    client.call("downloads.add", {options}, this, [this](const QJsonValue &result, const QString &message) {
-        busy = false; submit->setEnabled(true); quickConnect->setEnabled(true);
+    busy = true; submit->setEnabled(false); submit->setText(tr("正在添加…")); submit->setAccessibleName(submit->text()); cancelAdd->setEnabled(false); formBody->setEnabled(false); error->setText(tr("正在添加任务…"));
+    client.call("downloads.add", {options}, this, [this, submittedDirectory](const QJsonValue &result, const QString &message) {
+        busy = false; submit->setEnabled(true); submit->setText(tr("添加下载")); submit->setAccessibleName(submit->text()); cancelAdd->setEnabled(true); formBody->setEnabled(true); refreshInputs();
         if (!message.isEmpty()) { error->setText(message); return; }
-        emit added(result.toObject(), destination->text().trimmed()); accept();
+        emit added(result.toObject(), submittedDirectory); accept();
     });
 }
 
