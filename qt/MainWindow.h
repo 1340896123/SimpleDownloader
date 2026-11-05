@@ -47,6 +47,7 @@ private:
     void updateEmpty();
     void command(const QString &action, const QString &id = {});
     void createDownload();
+    void openDownloadedFile(const QJsonObject &item);
     void openDirectory();
     void showError(const QString &message);
 };

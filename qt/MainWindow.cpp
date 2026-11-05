@@ -4,6 +4,7 @@
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHeaderView>
@@ -76,7 +77,7 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     auto *content = new QWidget; auto *body = new QVBoxLayout(content); body->setContentsMargins(24, 24, 24, 16); body->setSpacing(8);
     auto *header = new QHBoxLayout; auto *title = new QVBoxLayout; title->setSpacing(4);
     heading = label(categories[0], "title"); title->addWidget(heading);
-    title->addWidget(label(tr("添加来源、查看进度，完成后打开文件所在目录。"), "muted")); header->addLayout(title); header->addStretch();
+    title->addWidget(label(tr("添加来源、查看进度，双击已完成任务打开文件。"), "muted")); header->addLayout(title); header->addStretch();
     add = button(tr("新建下载"), "newDownload"); add->setProperty("role", "primary"); add->setMinimumWidth(136); add->setToolTip(tr("新建下载  Ctrl+N"));
     header->addWidget(add); body->addLayout(header);
     connect(add, &QPushButton::clicked, this, &MainWindow::createDownload);
@@ -117,6 +118,8 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     auto *listCard = card(); auto *listLayout = new QVBoxLayout(listCard); listLayout->setContentsMargins(0, 0, 0, 0); listLayout->setSpacing(0);
     filter.setSourceModel(&model); filter.setDynamicSortFilter(true);
     table = new QTableView; table->setObjectName("downloadTable"); table->setAccessibleName(tr("下载任务列表")); table->setModel(&filter);
+    table->setToolTip(tr("双击已完成任务打开文件，也可选中后按 Enter。"));
+    connect(table, &QTableView::doubleClicked, this, [this](const QModelIndex &index) { openDownloadedFile(index.data(Qt::UserRole).toJsonObject()); });
     table->setSelectionBehavior(QAbstractItemView::SelectRows); table->setSelectionMode(QAbstractItemView::SingleSelection); table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setShowGrid(false); table->setAlternatingRowColors(false); table->setWordWrap(false); table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); table->setMinimumHeight(180);
     table->verticalHeader()->hide(); table->verticalHeader()->setDefaultSectionSize(56);
@@ -168,6 +171,10 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     auto *searchKey = new QShortcut(QKeySequence("Ctrl+F"), this); connect(searchKey, &QShortcut::activated, this, [this] { search->setFocus(); search->selectAll(); });
     auto *deleteKey = new QShortcut(QKeySequence::Delete, table); deleteKey->setContext(Qt::WidgetShortcut);
     connect(deleteKey, &QShortcut::activated, this, [this] { if (remove->isEnabled()) command("remove", selected()["id"].toString()); });
+    for (const auto key : { Qt::Key_Return, Qt::Key_Enter }) {
+        auto *openKey = new QShortcut(QKeySequence(key), table); openKey->setContext(Qt::WidgetShortcut);
+        connect(openKey, &QShortcut::activated, this, [this] { openDownloadedFile(selected()); });
+    }
     connect(&client, &BackendClient::ready, this, &MainWindow::refresh);
     connect(&client, &BackendClient::failed, this, [this](const QString &message) {
         available = false; serviceFailed = true; poll.stop(); showError(message);
@@ -281,6 +288,29 @@ void MainWindow::createDownload()
     auto *dialog = new NewDownloadDialog(client, defaultDirectory, this); dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(dialog, &NewDownloadDialog::added, this, [this](const QJsonObject &state, const QString &directory) { defaultDirectory = directory; notice->clear(); applyState(state); });
     dialog->open();
+}
+
+void MainWindow::openDownloadedFile(const QJsonObject &item)
+{
+    if (!available || closing || item.isEmpty()) return;
+    if (item["status"].toInt(-1) != 4) { showError(tr("下载尚未完成，完成后可双击打开文件。")); return; }
+    const QString directory = item["directory"].toString(), name = item["name"].toString();
+    if (!QDir::isAbsolutePath(directory) || name.isEmpty() || name == "." || name == ".." ||
+        QFileInfo(name).fileName() != name || name.contains(':')) {
+        showError(tr("文件保存位置无效，请在任务详情中检查路径。")); return;
+    }
+    if (!QDir(directory).exists()) { showError(tr("保存目录已被移动或删除，请在任务详情中检查路径。")); return; }
+    const QFileInfo file(QDir(directory).filePath(name));
+    const QString source = item["source"].toString();
+    const bool bt = source.startsWith("magnet:", Qt::CaseInsensitive) ||
+        (QDir::isAbsolutePath(source) && QFileInfo(source).suffix().compare("torrent", Qt::CaseInsensitive) == 0);
+    // The SDK saves a multi-file torrent directly under its save directory; its
+    // display name does not necessarily identify a file or an enclosing folder.
+    const bool openFolder = bt && !file.isFile();
+    if (!file.isFile() && !openFolder) { showError(tr("下载文件已被移动或删除，请点击“打开目录”查看。")); return; }
+    const QString path = openFolder ? QDir(directory).absolutePath() : file.absoluteFilePath();
+    if (QDesktopServices::openUrl(QUrl::fromLocalFile(path))) notice->clear();
+    else showError(openFolder ? tr("无法打开保存目录，请在任务详情中复制路径。") : tr("无法打开下载文件，请点击“打开目录”后手动打开。"));
 }
 
 void MainWindow::openDirectory()
