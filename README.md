@@ -1,8 +1,8 @@
 # 简易下载器
 
-Windows 10 / 11 x64 发布页与安装包：[https://sdown.123756.xyz/](https://sdown.123756.xyz/)。当前版本 **1.0.1**。
+Windows 10 / 11 x64 发布页与安装包：[https://sdown.123756.xyz/](https://sdown.123756.xyz/)。当前版本 **1.0.2**。
 
-当前工作区已迁移为 **Qt 6 Widgets（C++17）界面 + .NET 8 后端**。`SimpleDownloader.exe` 是原生 Qt 桌面程序，使用 `QProcess` 启动同目录的 `SimpleDownloader.Backend.exe`。两者通过匿名标准输入 / 输出管道使用 **JSON-RPC 2.0** 通信，服务端采用 [Microsoft StreamJsonRpc](https://github.com/microsoft/vs-streamjsonrpc)，不监听网络端口。Qt 使用模型、筛选器和视图管理任务列表，参考 [qBittorrent](https://github.com/qbittorrent/qBittorrent/tree/master/src/gui) 的结构；下载协议和迅雷 SDK 保持原有实现。官网上的旧安装包未在此次本地改造中更新。
+当前版本使用 **Qt 6 Widgets（C++17）界面 + .NET 8 后端**。`SimpleDownloader.exe` 是原生 Qt 桌面程序，使用 `QProcess` 启动同目录的 `SimpleDownloader.Backend.exe`。两者通过匿名标准输入 / 输出管道使用 **JSON-RPC 2.0** 通信，服务端采用 [Microsoft StreamJsonRpc](https://github.com/microsoft/vs-streamjsonrpc)，不监听网络端口。Qt 使用模型、筛选器和视图管理任务列表，参考 [qBittorrent](https://github.com/qbittorrent/qBittorrent/tree/master/src/gui) 的结构；下载协议和迅雷 SDK 保持原有实现。
 
 `qt/` 包含窗口、对话框、列表模型及 Qt Test；`backend/` 包含 RPC 服务和单线程调度上下文。旧 WinForms 窗口、旧表单测试及旧界面自动化脚本归档在 `legacy/winforms/`，不参与构建或测试。运行时与后端检查均不再依赖 WinForms。
 
@@ -21,6 +21,8 @@ Windows 10 / 11 x64 发布页与安装包：[https://sdown.123756.xyz/](https://
 下载列表和并行数保存在 `%LOCALAPPDATA%\SimpleDownloader\downloads.json`。重新打开应用时，之前运行和排队的任务恢复为暂停状态，点击继续即可续传。每个任务保留创建时的代理配置快照，其中口令仍由当前 Windows 账户加密。移除和清理只删除列表记录，保留已下载文件和续传文件。
 
 迅雷引擎自动寻找 P2P 资源。界面显示下载进度、速度、连接数，以及**本次 P2P 接收字节、P2P 速度和其他来源接收字节**。只有 P2P 接收大于 0 才表示实际收到了节点数据；HTTP 链接能否获得 P2P 数据取决于资源共享情况和在线节点，0 字节时可继续从源站下载。连接数包含源站连接，不等同于 P2P 节点数。统计来自 SDK 的流量接口，不将普通 HTTP 流量计为 P2P。没有会员加速功能。
+
+下载速度和 P2P 速度使用 3 秒滑动窗口统计，避免引擎分批更新累计字节时反复闪为 0。持续停止传输后速度会归零，暂停和完成立即归零。
 
 暂停下载会保留 SDK 临时文件，使用原任务继续即可续传，请勿删除 `.td`、`.bt.xltd` 等文件。每次重新启动任务时，“本次”流量从新任务开始统计，已有文件的进度由引擎检查恢复。完整的目标文件已存在时，普通文件任务会提示更换名称或目录，避免覆盖。
 
@@ -50,7 +52,7 @@ Cloudflare 代理选项保留，仅用于 HTTP/HTTPS 源站访问。下载仍由
 .\build-installer.ps1
 ```
 
-产物为 `bin\installer\SimpleDownloader-Setup-1.0.1-win-x64.exe`，旁边附带 SHA-256 校验文件。安装包包含 Qt 界面和运行库、.NET 运行时和迅雷引擎，默认安装到 `%LOCALAPPDATA%\Programs\SimpleDownloader`，无需管理员权限，提供开始菜单、可选桌面快捷方式和系统卸载入口。卸载只删除随包安装的文件，保留代理配置、下载文件及引擎缓存。可用 `-QtDirectory`、`-Version 1.0.2`、`-ThunderSdkDirectory "SDK 目录"`、`-Makensis "makensis.exe 路径"` 自定义构建。使用 `-PublishedDirectory bin\qt` 可打包已验证的 Qt + .NET 发布目录；会核对前后端版本并排除 `proxy.json` 等用户配置。
+产物为 `bin\installer\SimpleDownloader-Setup-1.0.2-win-x64.exe`，旁边附带 SHA-256 校验文件。安装包包含 Qt 界面和运行库、.NET 运行时和迅雷引擎，默认安装到 `%LOCALAPPDATA%\Programs\SimpleDownloader`，无需管理员权限，提供开始菜单、可选桌面快捷方式和系统卸载入口。卸载只删除随包安装的文件，保留代理配置、下载文件及引擎缓存。可用 `-QtDirectory`、`-Version 1.0.2`、`-ThunderSdkDirectory "SDK 目录"`、`-Makensis "makensis.exe 路径"` 自定义构建。使用 `-PublishedDirectory bin\qt` 可打包已验证的 Qt + .NET 发布目录；会核对前后端版本并排除 `proxy.json` 等用户配置。
 
 集成验证：
 

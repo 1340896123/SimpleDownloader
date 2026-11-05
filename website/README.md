@@ -8,7 +8,7 @@
 python -m http.server 4173 --bind 127.0.0.1 --directory bin\website
 ```
 
-部署 `bin\website` 中的内容。两个脚本默认使用 `SimpleDownloader.csproj` 的版本（当前 1.0.1）；也可传入 `-Version`。安装包构建会校验实际应用的 FileVersion，站点构建会校验安装程序内部 ProductVersion，复制真实安装包，并生成 SHA-256 文件和 `latest.json`。可用 `-InstallerPath` 指定安装包，`-OutputDirectory` 指定输出目录。再次构建保留目录内旧版本下载，便于已有链接继续有效。
+部署 `bin\website` 中的内容。两个脚本默认使用 `SimpleDownloader.csproj` 的版本（当前 1.0.2）；也可传入 `-Version`。安装包构建会校验实际应用的 FileVersion，站点构建会校验安装程序内部 ProductVersion，复制真实安装包，并生成 SHA-256 文件和 `latest.json`。可用 `-InstallerPath` 指定安装包，`-OutputDirectory` 指定输出目录。再次构建保留目录内旧版本下载，便于已有链接继续有效。
 
 目录与服务约定：
 

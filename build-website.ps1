@@ -4,7 +4,7 @@ param(
     [string]$InstallerPath,
     [string]$BaseUrl = 'https://sdown.123756.xyz',
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'bin\website'),
-    [string[]]$ReleaseNotes = @('新增检查更新入口，可查看官网最新版本和更新说明，并在浏览器中下载新版安装包。', '支持链接、磁力与种子下载，提供批量添加、并行队列、暂停续传和任务搜索。')
+    [string[]]$ReleaseNotes = @('更新为 Qt 下载管理界面，优化任务分类、搜索、新建下载和失败恢复。', '修复下载速度反复闪为 0：使用 3 秒滑动窗口统计，持续停止传输后速度会归零，暂停和完成立即归零。')
 )
 
 $ErrorActionPreference = 'Stop'
