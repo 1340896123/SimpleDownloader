@@ -28,12 +28,56 @@ internal static class Checks
         {
             if (args.Contains("--updates-live")) { await BackendUpdateChecks.LiveAsync(); return; }
             if (args.Contains("--cloudflare-tools")) { await BackendCloudflareChecks.RealToolsAsync(temp); return; }
+            SpeedSampling();
             await Scheduler(); await Persistence();
             await BackendCloudflareChecks.RunAsync(temp, root);
             await BackendUpdateChecks.RunAsync(root, temp);
             if (!args.Contains("--no-downloads")) await NativeWorkers();
             Console.WriteLine("PASS: all .NET backend checks (no WinForms)");
         });
+    }
+
+    private static void SpeedSampling()
+    {
+        var speed = new DownloadSpeedSampler();
+        const ulong resumedBytes = 1_000_000;
+        Assert(speed.Sample(resumedBytes, 0) == 0, "Resumed bytes were counted as newly downloaded");
+        // The engine publishes a new counter once a second; the worker polls twice.
+        // Every second poll used to alternate between a spike and zero.
+        for (int poll = 1; poll <= 20; poll++)
+        {
+            ulong rate = speed.Sample(resumedBytes + (ulong)(poll / 2) * 2000, poll * .5);
+            Assert(poll == 1 ? rate == 0 : rate > 0, "Batched SDK progress produced a zero-speed flash");
+            if (poll % 2 == 0) Assert(rate == 2000, "Rate did not use bytes per elapsed second");
+        }
+        for (double now = 10.5; now < 13; now += .5)
+            Assert(speed.Sample(resumedBytes + 20_000, now) > 0, "A short counter gap discarded recent traffic");
+        Assert(speed.Sample(resumedBytes + 20_000, 13) == 0, "A real stall retained stale speed beyond the window");
+        Assert(speed.Sample(resumedBytes + 23_000, 13.5) == 1000, "Restarted traffic used a lifetime average");
+
+        var irregular = new DownloadSpeedSampler();
+        irregular.Sample(0, 0);
+        foreach (double now in new[] { .7, 2.2, 3.4, 4.8 })
+            Assert(Math.Abs((double)irregular.Sample((ulong)(now * 1000), now) - 1000) <= 1,
+                "Irregular polling inflated or suppressed the measured rate");
+        Assert(irregular.Sample(4800, 20) == 0, "A long polling gap kept stale traffic alive");
+
+        var total = new DownloadSpeedSampler();
+        var p2p = new DownloadSpeedSampler();
+        total.Sample(1000, 0); total.Sample(2000, 1);
+        Assert(p2p.Sample(null, 0) == 0 && p2p.Sample(50_000, 1) == 0,
+            "Late P2P statistics counted its preexisting total as current traffic");
+        Assert(total.Sample(3000, 2) == 1000 && p2p.Sample(50_200, 2) == 200,
+            "Total and P2P rates did not use independent baselines");
+        Assert(p2p.Sample(null, 3) == 0 && p2p.Sample(80_000, 4) == 0 && p2p.Sample(80_100, 5) == 100,
+            "Missing P2P statistics produced a spike when the counter returned");
+        Assert(p2p.Sample(10, 6) == 0 && p2p.Sample(110, 7) == 100,
+            "A counter rollback underflowed or retained an old baseline");
+        Assert(p2p.Sample(null, 7.5) == 0 && p2p.Sample(9000, 8) == 0,
+            "Reset/terminal state retained speed or reused a previous run's baseline");
+        Assert(p2p.Sample(9010, 8) == 0 && p2p.Sample(9060, 8.5) == 100,
+            "Equal timestamps produced an invalid speed");
+        Console.WriteLine("PASS: batched speed samples, resumed baseline, bounded stall decay, irregular polls, independent P2P, missing statistics, counter reset");
     }
 
     private static async Task Scheduler()

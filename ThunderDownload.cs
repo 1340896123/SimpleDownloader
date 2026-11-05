@@ -8,6 +8,33 @@ internal sealed record ThunderProgress(string Stage, ulong Downloaded = 0, ulong
 internal sealed record ThunderRequest(string Source, string Directory, string CancelEvent, int ParentProcessId = 0,
     string FileName = "", string ProxyUrl = "", string ProxyToken = "", string EngineId = "");
 
+// SDK counters arrive in batches, so a single 500 ms interval is not a useful rate.
+// Keep a short rolling history: duplicate counters smooth out, while a real stall
+// drains the window and reaches zero instead of retaining the last nonzero speed.
+internal sealed class DownloadSpeedSampler
+{
+    internal const double WindowSeconds = 3;
+    private readonly LinkedList<(double Time, ulong Bytes)> samples = new();
+
+    public ulong Sample(ulong? bytes, double now)
+    {
+        if (bytes is null)
+        {
+            samples.Clear();
+            return 0;
+        }
+        if (samples.Last is { } last && (bytes.Value < last.Value.Bytes || now <= last.Value.Time))
+            samples.Clear();
+        samples.AddLast((now, bytes.Value));
+        // Retain the last sample at/before the boundary so irregular polling does
+        // not discard a partially overlapping interval or inflate the rate.
+        while (samples.First!.Next is { } next && next.Value.Time <= now - WindowSeconds)
+            samples.RemoveFirst();
+        var baseline = samples.First!.Value;
+        return now > baseline.Time ? (ulong)((bytes.Value - baseline.Bytes) / (now - baseline.Time)) : 0;
+    }
+}
+
 internal static class ThunderDownload
 {
     public static async Task RunAsync(ThunderRequest request, IProgress<ThunderProgress> progress, CancellationToken cancellationToken)
@@ -177,21 +204,17 @@ internal static class ThunderDownload
                 if (!source.IsBt && request.ProxyUrl.Length > 0) sdk.SetProxySource(task, source.Value, request.ProxyToken);
                 sdk.Start(task);
                 var timer = Stopwatch.StartNew();
-                ulong previous = 0;
-                double previousTime = 0;
-                bool hasBaseline = false;
-                ulong previousP2P = 0;
+                var speedSampler = new DownloadSpeedSampler();
+                var p2pSpeedSampler = new DownloadSpeedSampler();
                 while (true)
                 {
                     CheckCancellation();
                     var state = sdk.GetInfo(task);
                     var traffic = sdk.GetTraffic(task);
                     double now = timer.Elapsed.TotalSeconds;
-                    ulong speed = hasBaseline && now > previousTime && state.Downloaded >= previous ? (ulong)((state.Downloaded - previous) / (now - previousTime)) : 0;
-                    ulong p2pSpeed = traffic is { } flow && now > previousTime && flow.P2P >= previousP2P ? (ulong)((flow.P2P - previousP2P) / (now - previousTime)) : 0;
-                    previousP2P = traffic?.P2P ?? previousP2P;
-                    hasBaseline |= state.State == 3;
-                    previous = state.Downloaded; previousTime = now;
+                    bool downloading = state.State == 3;
+                    ulong speed = speedSampler.Sample(downloading ? state.Downloaded : null, now);
+                    ulong p2pSpeed = p2pSpeedSampler.Sample(downloading ? traffic?.P2P : null, now);
                     bool completed = state.State == 7;
                     if (state.State == 8) throw new InvalidOperationException($"迅雷下载失败（{state.Error}）。");
                     if (state.State == 5) throw new InvalidOperationException("迅雷任务已停止，请重新开始以续传。");
