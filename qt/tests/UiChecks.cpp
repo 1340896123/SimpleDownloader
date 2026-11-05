@@ -4,6 +4,7 @@
 #include "Theme.h"
 #include <QApplication>
 #include <QCheckBox>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -25,10 +26,20 @@
 #include <QTest>
 #include <QToolButton>
 #include <QUuid>
+#include <QUrl>
 #define NOMINMAX
 #include <windows.h>
 #include <tlhelp32.h>
 #include <wincrypt.h>
+
+class FileOpenProbe : public QObject
+{
+    Q_OBJECT
+public:
+    QList<QUrl> urls;
+public slots:
+    void record(const QUrl &url) { urls.append(url); }
+};
 
 namespace {
 const QStringList names { QString::fromUtf8("设计素材合集.zip"), "Qt-6.8.3-windows-x64.exe", "documentation.pdf", "archive-backup.7z" };
@@ -108,6 +119,7 @@ private slots:
     void desktop1080p();
     void firstDownload();
     void newDownloadOptions();
+    void openCompletedDownload();
     void missingBackend();
     void disconnectedBackend();
 };
@@ -280,6 +292,96 @@ void UiChecks::newDownloadOptions()
     saved.close(); QSignalSpy stopped(&client, &BackendClient::stopped); client.stop(); QTRY_VERIFY_WITH_TIMEOUT(!stopped.isEmpty(), 15000);
 }
 
+void UiChecks::openCompletedDownload()
+{
+    QTemporaryDir temporary; QVERIFY(temporary.isValid()); QVERIFY(seedHistory(temporary.path()));
+    const QString specialName = QString::fromUtf8("中文 安装包 100% #.exe");
+    QFile history(temporary.filePath("downloads.json")); QVERIFY(history.open(QIODevice::ReadOnly));
+    auto saved = QJsonDocument::fromJson(history.readAll()).object(); history.close();
+    const auto prototype = saved["Items"].toArray()[1].toObject();
+    struct Entry { QString name, source, directory; int status = 4; };
+    const QList<Entry> entries {
+        {names[0], "https://example.invalid/paused.zip", temporary.path(), 3},
+        {names[1], "https://example.invalid/setup.exe", temporary.path()},
+        {names[2], "https://example.invalid/failed.pdf", temporary.path(), 5},
+        {specialName, "https://example.invalid/custom.exe", temporary.path()},
+        {"missing.bin", "https://example.invalid/missing.bin", temporary.path()},
+        {"removed.bin", "https://example.invalid/removed.bin", temporary.filePath("removed-directory")},
+        {"magnet-bundle", "magnet:?xt=urn:btih:" + QString(40, '1'), temporary.path()},
+        {"local-bundle", temporary.filePath("fixture.torrent"), temporary.path()},
+        {"http-file.torrent", "https://example.invalid/file.torrent", temporary.path()}
+    };
+    QJsonArray items;
+    for (const auto &entry : entries) {
+        auto item = prototype; auto request = item["Request"].toObject();
+        request["Source"] = entry.source; request["Directory"] = entry.directory; request["FileName"] = entry.name;
+        item["Request"] = request; item["Name"] = entry.name; item["Status"] = entry.status;
+        item["Id"] = QUuid::createUuid().toString(QUuid::WithoutBraces); item["TargetKey"] = entry.directory + "/" + entry.name;
+        items.append(item);
+    }
+    saved["Items"] = items; QVERIFY(history.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QVERIFY(history.write(QJsonDocument(saved).toJson()) > 0); history.close();
+    for (const auto &name : {names[0], names[1], names[2], specialName}) {
+        QFile file(temporary.filePath(name)); QVERIFY(file.open(QIODevice::WriteOnly)); file.write("file-open fixture; never execute");
+    }
+    FileOpenProbe opened; QDesktopServices::setUrlHandler("file", &opened, "record");
+    const auto restoreHandler = qScopeGuard([] { QDesktopServices::unsetUrlHandler("file"); });
+    BackendClient client; MainWindow window(client); window.resize(1100, 760); window.show(); const auto cleanup = stopOnExit(client);
+    client.start(qEnvironmentVariable("SD_TEST_BACKEND"), temporary.path());
+    auto *table = window.findChild<QTableView *>("downloadTable");
+    auto *search = window.findChild<QLineEdit *>("search"); auto *notice = window.findChild<QLabel *>("notice");
+    QTRY_COMPARE(table->model()->rowCount(), entries.size());
+    const auto clickRow = [table](int row, int column, bool twice) {
+        const QPoint point = table->visualRect(table->model()->index(row, column)).center();
+        QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+        if (twice) QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+    };
+    clickRow(1, 0, false); QCOMPARE(opened.urls.size(), 0);
+    clickRow(1, 0, true); QCOMPARE(opened.urls.size(), 1);
+    QCOMPARE(opened.urls.last(), QUrl::fromLocalFile(temporary.filePath(names[1])));
+    window.activateWindow(); table->setFocus(); QTRY_VERIFY(table->hasFocus());
+    QTest::keyClick(table, Qt::Key_Return); QCOMPARE(opened.urls.size(), 2);
+    QTest::keyClick(table, Qt::Key_Enter); QCOMPARE(opened.urls.size(), 3);
+
+    // A filtered row zero must dispatch its own item, including clicks in other columns.
+    QTest::mouseClick(window.findChild<QPushButton *>("category3"), Qt::LeftButton);
+    search->setText(specialName); QTRY_COMPARE(table->model()->rowCount(), 1);
+    QCOMPARE(table->model()->index(0, 0).data().toString(), specialName);
+    clickRow(0, 3, false); QCOMPARE(opened.urls.size(), 3);
+    clickRow(0, 3, true); QCOMPARE(opened.urls.size(), 4);
+    QCOMPARE(opened.urls.last().toLocalFile(), temporary.filePath(specialName));
+    QVERIFY(opened.urls.last().fragment().isEmpty()); QVERIFY(opened.urls.last().query().isEmpty());
+    QVERIFY(opened.urls.last().toEncoded().contains("%25")); QVERIFY(opened.urls.last().toEncoded().contains("%23"));
+    search->setFocus(); QTRY_VERIFY(search->hasFocus()); QTest::keyClick(search, Qt::Key_Return);
+    auto *detailName = window.findChild<QLineEdit *>("detailName"); detailName->setFocus(); QTRY_VERIFY(detailName->hasFocus());
+    QTest::keyClick(detailName, Qt::Key_Return); QCOMPARE(opened.urls.size(), 4);
+    QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, table->viewport()->rect().bottomRight() - QPoint(10, 10));
+    QCOMPARE(opened.urls.size(), 4);
+
+    QTest::mouseClick(window.findChild<QPushButton *>("category0"), Qt::LeftButton);
+    const QList<QPair<QString, QString>> rejected {
+        {names[0], QString::fromUtf8("完成")}, {names[2], QString::fromUtf8("完成")},
+        {"missing.bin", QString::fromUtf8("打开目录")}, {"removed.bin", QString::fromUtf8("检查路径")},
+        {"http-file.torrent", QString::fromUtf8("打开目录")}
+    };
+    for (const auto &entry : rejected) {
+        search->setText(entry.first); QTRY_COMPARE(table->model()->rowCount(), 1); clickRow(0, 0, true);
+        QCOMPARE(opened.urls.size(), 4); QVERIFY2(notice->text().contains(entry.second), qPrintable(notice->text()));
+    }
+    for (const auto &name : {QString("magnet-bundle"), QString("local-bundle")}) {
+        search->setText(name); QTRY_COMPARE(table->model()->rowCount(), 1);
+        const auto before = opened.urls.size(); clickRow(0, 0, true);
+        QCOMPARE(opened.urls.size(), before + 1); QCOMPARE(opened.urls.last(), QUrl::fromLocalFile(temporary.path()));
+        QVERIFY(notice->text().isEmpty());
+    }
+    search->setText(specialName); QTRY_COMPARE(table->model()->rowCount(), 1);
+    const auto beforeClose = opened.urls.size(); window.close();
+    // Queueing a late item activation during close must not launch anything.
+    QVERIFY(QMetaObject::invokeMethod(table, "doubleClicked", Qt::DirectConnection,
+        Q_ARG(QModelIndex, table->model()->index(0, 0))));
+    QCOMPARE(opened.urls.size(), beforeClose); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 15000);
+}
+
 void UiChecks::missingBackend()
 {
     QTemporaryDir temporary; BackendClient client; MainWindow window(client); window.resize(1100, 760); window.show();
@@ -295,6 +397,9 @@ void UiChecks::missingBackend()
 void UiChecks::disconnectedBackend()
 {
     QTemporaryDir temporary; QVERIFY(temporary.isValid()); QVERIFY(seedHistory(temporary.path()));
+    { QFile file(temporary.filePath(names[1])); QVERIFY(file.open(QIODevice::WriteOnly)); file.write("never execute"); }
+    FileOpenProbe opened; QDesktopServices::setUrlHandler("file", &opened, "record");
+    const auto restoreHandler = qScopeGuard([] { QDesktopServices::unsetUrlHandler("file"); });
     BackendClient client; MainWindow window(client); window.resize(1100, 760); window.show(); const auto cleanup = stopOnExit(client);
     client.start(qEnvironmentVariable("SD_TEST_BACKEND"), temporary.path());
     auto *table = window.findChild<QTableView *>("downloadTable"); QTRY_COMPARE(table->model()->rowCount(), 4); table->selectRow(0);
@@ -309,6 +414,10 @@ void UiChecks::disconnectedBackend()
     for (const auto *name : {"newDownload", "pauseAll", "resumeAll", "clearCompleted", "pauseTask", "resumeTask", "openFolder", "removeTask"})
         QVERIFY2(!window.findChild<QPushButton *>(name)->isEnabled(), name);
     QVERIFY(!window.findChild<QSpinBox *>("parallel")->isEnabled());
+    const auto point = table->visualRect(table->model()->index(1, 0)).center();
+    QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+    QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, point); QCOMPARE(opened.urls.size(), 0);
+    table->setFocus(); QTRY_VERIFY(table->hasFocus()); QTest::keyClick(table, Qt::Key_Return); QCOMPARE(opened.urls.size(), 0);
     QVERIFY(window.grab().save(screenshots() + "/disconnected-service-1100x760.png"));
     window.close(); QTRY_VERIFY(!window.isVisible());
 }
