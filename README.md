@@ -57,6 +57,7 @@ Cloudflare 代理选项保留，仅用于 HTTP/HTTPS 源站访问。下载仍由
 ```powershell
 dotnet run --project checks\SimpleDownloader.Checks.csproj -c Release -- .
 python checks\rpc_checks.py bin\qt\SimpleDownloader.Backend.exe
+python checks\speed_checks.py bin\qt\SimpleDownloader.Backend.exe
 python verify-thunder-http.py bin\qt\SimpleDownloader.Backend.exe
 python verify-thunder-bt.py bin\qt\SimpleDownloader.Backend.exe
 python verify-thunder-ftp.py bin\qt\SimpleDownloader.Backend.exe
