@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "Dialogs.h"
+#include "FileManager.h"
 #include <QButtonGroup>
 #include <QCloseEvent>
 #include <QDesktopServices>
@@ -315,9 +316,28 @@ void MainWindow::openDownloadedFile(const QJsonObject &item)
 
 void MainWindow::openDirectory()
 {
-    const QString path = selected()["directory"].toString();
-    if (!QDir(path).exists()) { showError(tr("保存目录尚未创建，下载开始后可打开。")); return; }
-    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(path))) showError(tr("无法打开保存目录，请在任务详情中复制路径。"));
+    const auto item = selected();
+    if (!available || closing || item.isEmpty()) return;
+    const QString directory = item["directory"].toString(), name = item["name"].toString();
+    if (!QDir::isAbsolutePath(directory) || name.isEmpty() || name == "." || name == ".." ||
+        QFileInfo(name).fileName() != name || name.contains(':')) {
+        showError(tr("文件保存位置无效，请在任务详情中检查路径。")); return;
+    }
+    if (!QDir(directory).exists()) { showError(tr("保存目录尚未创建或已被移动，请在任务详情中检查路径。")); return; }
+    const QString path = QDir(directory).absolutePath();
+    const QFileInfo file(QDir(path).filePath(name));
+    if (!file.exists()) {
+        if (QDesktopServices::openUrl(QUrl::fromLocalFile(path))) notice->clear();
+        else showError(tr("无法打开保存目录，请在任务详情中复制路径。"));
+        return;
+    }
+    FileManager::reveal(file.absoluteFilePath(), this, [this, path, id = item["id"].toString()](bool selectedFile) {
+        if (closing || !available || selected()["id"].toString() != id) return;
+        if (selectedFile) notice->clear();
+        else if (QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
+            showError(tr("已打开保存目录，但无法选中文件，请在目录中查找。"));
+        else showError(tr("无法打开保存目录，请在任务详情中复制路径。"));
+    });
 }
 
 void MainWindow::showError(const QString &message) { notice->setText(message); }
