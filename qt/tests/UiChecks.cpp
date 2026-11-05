@@ -14,6 +14,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QPushButton>
 #include <QScreen>
 #include <QScopeGuard>
@@ -120,6 +122,7 @@ private slots:
     void firstDownload();
     void newDownloadOptions();
     void openCompletedDownload();
+    void revealDownloadedFile();
     void missingBackend();
     void disconnectedBackend();
 };
@@ -380,6 +383,73 @@ void UiChecks::openCompletedDownload()
     QVERIFY(QMetaObject::invokeMethod(table, "doubleClicked", Qt::DirectConnection,
         Q_ARG(QModelIndex, table->model()->index(0, 0))));
     QCOMPARE(opened.urls.size(), beforeClose); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 15000);
+}
+
+void UiChecks::revealDownloadedFile()
+{
+    QTemporaryDir temporary; QVERIFY(temporary.isValid()); QVERIFY(seedHistory(temporary.path()));
+    const QString specialName = QString::fromUtf8("中文 安装包 100% #,test.exe");
+    const QString selectedFile = temporary.filePath(specialName);
+    QFile history(temporary.filePath("downloads.json")); QVERIFY(history.open(QIODevice::ReadOnly));
+    auto saved = QJsonDocument::fromJson(history.readAll()).object(); history.close();
+    auto items = saved["Items"].toArray();
+    auto item = items[1].toObject(); item["Name"] = specialName; items[1] = item;
+    item = items[2].toObject(); auto request = item["Request"].toObject();
+    request["Directory"] = temporary.filePath("removed-directory"); item["Request"] = request; items[2] = item;
+    item = items[3].toObject(); item["Name"] = "bt-bundle"; request = item["Request"].toObject();
+    request["Source"] = "magnet:?xt=urn:btih:" + QString(40, '1'); item["Request"] = request; items[3] = item;
+    saved["Items"] = items; QVERIFY(history.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QVERIFY(history.write(QJsonDocument(saved).toJson()) > 0); history.close();
+    { QFile file(selectedFile); QVERIFY(file.open(QIODevice::WriteOnly)); file.write("selection fixture; never execute"); }
+
+    QJsonArray originalHandles;
+    const auto explorer = [&temporary, &selectedFile, &originalHandles](const QString &mode) {
+        QProcess process; auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("SD_REVEAL_FOLDER", QDir::toNativeSeparators(temporary.path()));
+        environment.insert("SD_REVEAL_FILE", QDir::toNativeSeparators(selectedFile));
+        environment.insert("SD_REVEAL_HANDLES", QString::fromUtf8(QJsonDocument(originalHandles).toJson(QJsonDocument::Compact)));
+        process.setProcessEnvironment(environment);
+        QSignalSpy finished(&process, &QProcess::finished);
+        process.start("powershell.exe", {"-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            "-File", QCoreApplication::applicationDirPath() + "/ExplorerSelection.ps1", "-Mode", mode});
+        if (finished.isEmpty() && !finished.wait(16000)) {
+            process.kill(); process.waitForFinished(1000); return QJsonObject{{"error", "Explorer probe timed out"}};
+        }
+        if (process.exitCode() != 0) return QJsonObject{{"error", QString::fromLocal8Bit(process.readAllStandardError())}};
+        return QJsonDocument::fromJson(QByteArray::fromBase64(process.readAllStandardOutput().trimmed())).object();
+    };
+    const auto snapshot = explorer("Snapshot"); QVERIFY2(snapshot.contains("handles"), qPrintable(QString::fromUtf8(QJsonDocument(snapshot).toJson())));
+    originalHandles = snapshot["handles"].toArray();
+    const auto closeOwnedExplorer = qScopeGuard([&explorer] { explorer("Cleanup"); });
+    FileOpenProbe opened; QDesktopServices::setUrlHandler("file", &opened, "record");
+    const auto restoreHandler = qScopeGuard([] { QDesktopServices::unsetUrlHandler("file"); });
+    BackendClient client; MainWindow window(client); window.resize(1100, 760); window.show(); const auto cleanup = stopOnExit(client);
+    client.start(qEnvironmentVariable("SD_TEST_BACKEND"), temporary.path());
+    auto *table = window.findChild<QTableView *>("downloadTable");
+    auto *search = window.findChild<QLineEdit *>("search"); auto *folder = window.findChild<QPushButton *>("openFolder");
+    auto *notice = window.findChild<QLabel *>("notice"); QTRY_COMPARE(table->model()->rowCount(), 4);
+    QVERIFY(!folder->isEnabled()); QTest::mouseClick(folder, Qt::LeftButton); QCOMPARE(opened.urls.size(), 0);
+    QTest::mouseClick(window.findChild<QPushButton *>("category3"), Qt::LeftButton);
+    search->setText(specialName); QTRY_COMPARE(table->model()->rowCount(), 1);
+    QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, table->visualRect(table->model()->index(0, 0)).center());
+    QVERIFY(folder->isEnabled()); QTest::mouseClick(folder, Qt::LeftButton);
+    const auto selection = explorer("Wait");
+    QVERIFY2(selection["selected"].toBool(), qPrintable(QString::fromUtf8(QJsonDocument(selection).toJson())));
+    QCOMPARE(opened.urls.size(), 0); QVERIFY(notice->text().isEmpty());
+    qInfo("PASS: actual Explorer selected the filtered file with Chinese, spaces, percent, hash and comma in its name");
+
+    QTest::mouseClick(window.findChild<QPushButton *>("category0"), Qt::LeftButton);
+    search->setText(names[2]); QTRY_COMPARE(table->model()->rowCount(), 1); table->selectRow(0);
+    QTest::mouseClick(folder, Qt::LeftButton); QCOMPARE(opened.urls.size(), 0);
+    QVERIFY(notice->text().contains(QString::fromUtf8("检查路径")));
+    search->setText(specialName); QTRY_COMPARE(table->model()->rowCount(), 1); table->selectRow(0);
+    QVERIFY(QFile::remove(selectedFile)); QTest::mouseClick(folder, Qt::LeftButton);
+    QCOMPARE(opened.urls.size(), 1); QCOMPARE(opened.urls.last(), QUrl::fromLocalFile(temporary.path()));
+    QVERIFY(notice->text().isEmpty());
+    search->setText("bt-bundle"); QTRY_COMPARE(table->model()->rowCount(), 1); table->selectRow(0);
+    QTest::mouseClick(folder, Qt::LeftButton); QCOMPARE(opened.urls.size(), 2);
+    QCOMPARE(opened.urls.last(), QUrl::fromLocalFile(temporary.path()));
+    window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 15000);
 }
 
 void UiChecks::missingBackend()
