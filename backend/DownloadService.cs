@@ -3,7 +3,7 @@ using StreamJsonRpc;
 
 namespace SimpleDownloader;
 
-internal sealed record AddDownloadsOptions(string[] Sources, string Directory, string FileName = "", bool UseProxy = false, string ProxyUrl = "", string ProxyToken = "");
+internal sealed record AddDownloadsOptions(string[] Sources, string Directory, string FileName = "", bool UseProxy = false, string ProxyUrl = "", string ProxyToken = "", DownloadResolution[]? Resolutions = null);
 internal sealed record DownloadView(Guid Id, string Name, string Source, string Directory, DownloadStatus Status,
     string StatusText, double Percent, ThunderProgress Progress, string Error, DateTime AddedAt);
 internal sealed record QueueView(int MaxParallel, IReadOnlyList<DownloadView> Items, string Warning, string Version, string DefaultDirectory);
@@ -44,8 +44,7 @@ internal sealed class DownloadService : IDisposable
         item.Request.Source, item.Request.Directory, item.Status, item.StatusText, item.Percent, item.Progress, item.Error, item.AddedAt)).ToArray(),
         warning, UpdateClient.CurrentVersion.ToString(), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"));
 
-    [JsonRpcMethod("downloads.add")]
-    public QueueView Add(AddDownloadsOptions options)
+    private List<DownloadItem> ParseAdditions(AddDownloadsOptions options)
     {
         if (closing) throw new InvalidOperationException("正在关闭下载器。");
         if (saveBlocked) throw new InvalidOperationException("请先修复或备份损坏的下载列表，再重新打开程序。");
@@ -71,27 +70,67 @@ internal sealed class DownloadService : IDisposable
             additions.Add(new DownloadItem { Name = name, Request = new(parsed.Value, directory, "", FileName: parsed.FileName,
                 ProxyUrl: proxy ? proxyUrl : "", ProxyToken: proxy ? token : "") });
         }
-        queue.AddRange(additions);
+        return additions;
+    }
+
+    [JsonRpcMethod("downloads.preflight")]
+    public DownloadPreflight Preflight(AddDownloadsOptions options)
+        => new(DownloadConflicts.Prepare(queue.Items, ParseAdditions(options), options.Resolutions).Conflicts);
+
+    [JsonRpcMethod("downloads.add")]
+    public QueueView Add(AddDownloadsOptions options)
+    {
+        var plan = DownloadConflicts.Prepare(queue.Items, ParseAdditions(options), options.Resolutions);
+        if (plan.Cancelled) return GetState();
+        RequireResolved(plan);
+        queue.AddRange(plan.Items);
         Save();
-        try { ProxySettingsStore.Save(proxyPath, proxyUrl, token); }
+        try { ProxySettingsStore.Save(proxyPath, options.ProxyUrl?.Trim() ?? "", options.ProxyToken ?? ""); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
         { warning = "任务已添加，但代理设置未能保存：" + ex.Message; }
         return GetState();
     }
 
+    private static void RequireResolved(DownloadConflicts.Plan plan)
+    {
+        if (plan.Conflicts.Count > 0)
+            throw new InvalidOperationException("存在同名文件，请先选择别名下载、重新下载或取消下载。");
+    }
+
+    private List<DownloadItem> ResumeCandidates(string action, string id)
+    {
+        if (closing) throw new InvalidOperationException("正在关闭下载器。");
+        IEnumerable<DownloadItem> candidates;
+        if (action == "resumeAll") candidates = queue.Items.Where(i => i.CanResume);
+        else if (action == "resume")
+        {
+            var item = queue.Items.FirstOrDefault(i => i.Id.ToString() == id) ?? throw new ArgumentException("任务已不存在。");
+            candidates = item.CanResume ? new[] { item } : Array.Empty<DownloadItem>();
+        }
+        else throw new ArgumentException("不支持的任务操作。");
+        return candidates.Select(i => new DownloadItem { Id = i.Id, Name = i.Name, Request = i.Request,
+            Status = i.Status, Progress = i.Progress, Error = i.Error, TargetKey = i.TargetKey, AddedAt = i.AddedAt }).ToList();
+    }
+
+    [JsonRpcMethod("downloads.commandPreflight")]
+    public DownloadPreflight CommandPreflight(string action, string id = "", DownloadResolution[]? resolutions = null)
+        => new(DownloadConflicts.Prepare(queue.Items, ResumeCandidates(action, id), resolutions, resuming: true).Conflicts);
+
     [JsonRpcMethod("downloads.command")]
-    public QueueView Command(string action, string id = "")
+    public QueueView Command(string action, string id = "", DownloadResolution[]? resolutions = null)
     {
         if (closing) throw new InvalidOperationException("正在关闭下载器。");
         switch (action)
         {
             case "pauseAll": queue.PauseAll(); break;
-            case "resumeAll": queue.ResumeAll(); break;
+            case "resumeAll": case "resume":
+                var plan = DownloadConflicts.Prepare(queue.Items, ResumeCandidates(action, id), resolutions, resuming: true);
+                if (plan.Cancelled) return GetState();
+                RequireResolved(plan); queue.ResumeResolved(plan.Items); break;
             case "clearCompleted": queue.ClearCompleted(); break;
-            case "pause": case "resume": case "remove":
+            case "pause": case "remove":
                 var item = queue.Items.FirstOrDefault(i => i.Id.ToString() == id) ?? throw new ArgumentException("任务已不存在。");
                 if (action == "pause") queue.Pause(item);
-                else if (action == "resume") queue.Resume(item);
                 else if (item.IsActive) throw new InvalidOperationException("请先暂停任务，再移除记录。");
                 else queue.Remove(item);
                 break;

@@ -30,9 +30,10 @@ internal static class Checks
             if (args.Contains("--cloudflare-tools")) { await BackendCloudflareChecks.RealToolsAsync(temp); return; }
             SpeedSampling();
             await Scheduler(); await Persistence();
+            await BackendConflictChecks.RunAsync(temp);
             await BackendCloudflareChecks.RunAsync(temp, root);
             await BackendUpdateChecks.RunAsync(root, temp);
-            if (!args.Contains("--no-downloads")) await NativeWorkers();
+            if (!args.Contains("--no-downloads")) { await NativeWorkers(); await BackendConflictChecks.NativeAsync(temp, root); }
             Console.WriteLine("PASS: all .NET backend checks (no WinForms)");
         });
     }
@@ -165,6 +166,14 @@ internal static class Checks
             }
             catch (InvalidOperationException ex) when (ex.Message.Contains("相同文件")) { conflictRejected = true; }
             Assert(conflictRejected, "A separate worker accepted an overlapping target");
+            conflictRejected = false;
+            try
+            {
+                await ThunderDownload.RunAsync(a.Request with { FileName = a.Request.FileName + ".xltd", RestartExisting = true,
+                    EngineId = Guid.NewGuid().ToString("N")[..12] }, new Progress<ThunderProgress>(), CancellationToken.None);
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("相同文件")) { conflictRejected = true; }
+            Assert(conflictRejected, "A separate restart worker could overwrite an active SDK sidecar");
             queue.Pause(a);
             await Until(() => a.Status == DownloadStatus.Paused && c.Status == DownloadStatus.Running, "Native cancellation did not advance queue", 20);
             ulong before = b.Progress.Downloaded;

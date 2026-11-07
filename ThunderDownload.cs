@@ -6,7 +6,7 @@ namespace SimpleDownloader;
 internal sealed record ThunderProgress(string Stage, ulong Downloaded = 0, ulong Total = 0, ulong Speed = 0,
     uint Peers = 0, string? Name = null, bool Completed = false, ulong? P2PBytes = null, ulong? OtherBytes = null, ulong P2PSpeed = 0);
 internal sealed record ThunderRequest(string Source, string Directory, string CancelEvent, int ParentProcessId = 0,
-    string FileName = "", string ProxyUrl = "", string ProxyToken = "", string EngineId = "");
+    string FileName = "", string ProxyUrl = "", string ProxyToken = "", string EngineId = "", bool RestartExisting = false);
 
 // SDK counters arrive in batches, so a single 500 ms interval is not a useful rate.
 // Keep a short rolling history: duplicate counters smooth out, while a real stall
@@ -178,7 +178,7 @@ internal static class ThunderDownload
             ulong total = manifest?.TotalSize ?? 0;
             // Named Windows mutexes prevent two workers (including separate app instances)
             // from writing the same target. BT paths are known after metadata resolution.
-            using var targets = new TargetFileLocks(manifest?.Files ?? new[] { Path.Combine(directory, name) });
+            using var targets = new TargetFileLocks(manifest?.Files ?? DownloadConflicts.TargetPaths(Path.Combine(directory, name)));
             Report(new(source.IsBt ? "种子解析完成，正在连接节点" : "正在连接下载资源", Total: total, Name: name));
             uint task;
             if (source.IsBt) task = sdk.CreateBtTask(torrent, directory);
@@ -186,6 +186,15 @@ internal static class ThunderDownload
             {
                 string target = Path.Combine(directory, name);
                 if (target.Length > 240) throw new ArgumentException("保存路径过长，请选择较短的目录。");
+                if (request.RestartExisting)
+                {
+                    CheckCancellation();
+                    // Only a deliberately confirmed restart reaches this branch,
+                    // under the same locks used for writing the file and sidecars.
+                    foreach (string path in DownloadConflicts.TargetPaths(target))
+                        if (Directory.Exists(path)) throw new IOException("目标位置存在同名文件夹，请更换文件名或目录。");
+                    foreach (string path in DownloadConflicts.TargetPaths(target)) File.Delete(path);
+                }
                 if (File.Exists(target)) throw new IOException("目标文件已存在，请更换文件名或目录。");
                 string url = source.Value;
                 if (request.ProxyUrl.Length > 0)

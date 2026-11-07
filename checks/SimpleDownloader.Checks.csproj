@@ -9,7 +9,7 @@
     <AssemblyName>SimpleDownloader.Checks</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="BackendChecks.cs;BackendCloudflareChecks.cs;BackendUpdateChecks.cs" />
+    <Compile Include="BackendChecks.cs;BackendCloudflareChecks.cs;BackendUpdateChecks.cs;BackendConflictChecks.cs" />
     <ProjectReference Include="..\SimpleDownloader.csproj" />
   </ItemGroup>
 </Project>

@@ -63,20 +63,45 @@ internal sealed class DownloadQueue
     public void AddRange(IReadOnlyList<DownloadItem> additions)
     {
         if (closing) return;
+        foreach (var item in additions) item.TargetKey = GetTargetKey(item.Request);
+        ValidateTargets(items.Concat(additions));
+        items.AddRange(additions);
+        Changed?.Invoke(); Pump();
+    }
+
+    internal static string GetTargetKey(ThunderRequest request)
+    {
+        var parsed = DownloadSource.Parse(request.Source, request.FileName);
+        return parsed.IsBt
+            ? Path.Combine(request.Directory, "BT-" + (parsed.IsMagnet ? TorrentManifest.MagnetHash(parsed.Value) : TorrentManifest.Read(parsed.Value, request.Directory).InfoHash))
+            : Path.Combine(request.Directory, parsed.FileName);
+    }
+
+    private static void ValidateTargets(IEnumerable<DownloadItem> candidates)
+    {
         var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in additions)
-        {
-            var parsed = DownloadSource.Parse(item.Request.Source, item.Request.FileName);
-            item.TargetKey = parsed.IsBt
-                ? Path.Combine(item.Request.Directory, "BT-" + (parsed.IsMagnet ? TorrentManifest.MagnetHash(parsed.Value) : TorrentManifest.Read(parsed.Value, item.Request.Directory).InfoHash))
-                : Path.Combine(item.Request.Directory, parsed.FileName);
-        }
-        foreach (var item in items.Concat(additions).Where(i => i.Status != DownloadStatus.Completed))
+        foreach (var item in candidates.Where(i => i.Status != DownloadStatus.Completed))
         {
             string key = item.TargetKey.Length > 0 ? item.TargetKey : Path.Combine(item.Request.Directory, item.Request.FileName);
-            if (!targets.Add(key)) throw new ArgumentException($"列表中已有相同保存目标：{item.Name}。请继续原任务，或更换目录 / 文件名。");
+            var paths = item.Request.FileName.Length == 0 ? new[] { key } : DownloadConflicts.TargetPaths(key);
+            foreach (string path in paths)
+                if (!targets.Add(path)) throw new ArgumentException($"列表中已有相同保存目标：{item.Name}。请继续原任务，或更换目录 / 文件名。");
         }
-        items.AddRange(additions);
+    }
+
+    internal void ResumeResolved(IReadOnlyList<DownloadItem> replacements)
+    {
+        if (closing) return;
+        var byId = replacements.ToDictionary(i => i.Id);
+        foreach (var replacement in replacements)
+            if (!items.Any(i => i.Id == replacement.Id && i.CanResume)) throw new InvalidOperationException("任务状态已变化，请重新操作。");
+        ValidateTargets(items.Select(i => byId.GetValueOrDefault(i.Id) ?? i));
+        foreach (var item in items.Where(i => byId.ContainsKey(i.Id)))
+        {
+            var replacement = byId[item.Id];
+            item.Request = replacement.Request; item.Name = replacement.Name; item.TargetKey = replacement.TargetKey;
+            item.Progress = replacement.Progress; item.Error = ""; item.Status = DownloadStatus.Queued;
+        }
         Changed?.Invoke(); Pump();
     }
 
@@ -131,12 +156,16 @@ internal sealed class DownloadQueue
             item.Status = DownloadStatus.Running;
             item.Cancellation = new CancellationTokenSource();
             item.Progress = new("正在启动迅雷引擎", Downloaded: item.Progress.Downloaded, Total: item.Progress.Total);
-            item.Execution = ExecuteAsync(item, item.Cancellation);
+            // Consume overwrite permission before a synchronous history save can
+            // persist an already-started restart. Pause/resume must never delete twice.
+            var request = item.Request with { EngineId = item.Id.ToString("N")[..12] };
+            item.Request = item.Request with { RestartExisting = false };
+            item.Execution = ExecuteAsync(item, item.Cancellation, request);
         }
         Changed?.Invoke();
     }
 
-    private async Task ExecuteAsync(DownloadItem item, CancellationTokenSource cancellation)
+    private async Task ExecuteAsync(DownloadItem item, CancellationTokenSource cancellation, ThunderRequest request)
     {
         // Always yield so the caller can assign Execution before a runner finishes synchronously.
         await Task.Yield();
@@ -149,7 +178,7 @@ internal sealed class DownloadQueue
         });
         try
         {
-            await run(item.Request with { EngineId = item.Id.ToString("N")[..12] }, updates, cancellation.Token);
+            await run(request, updates, cancellation.Token);
             item.Status = DownloadStatus.Completed;
             item.Progress = item.Progress with { Stage = "下载完成", Speed = 0, P2PSpeed = 0, Completed = true };
         }
