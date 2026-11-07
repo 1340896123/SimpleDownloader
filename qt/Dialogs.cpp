@@ -10,6 +10,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QToolButton>
 #include <QTimer>
@@ -30,6 +31,106 @@ QPushButton *button(const QString &text, const QString &name, bool primary = fal
     auto *value = new QPushButton(text); value->setObjectName(name); value->setAccessibleName(text); value->setCursor(Qt::PointingHandCursor);
     value->setAutoDefault(false); if (primary) value->setProperty("role", "primary"); return value;
 }
+}
+
+DownloadConflictDialog::DownloadConflictDialog(const QJsonObject &conflict, QWidget *parent) : QDialog(parent)
+{
+    setObjectName("downloadConflictDialog"); setWindowTitle(tr("发现同名文件 · 简易下载器"));
+    resize(660, 420); setMinimumWidth(600);
+    auto *layout = new QVBoxLayout(this); layout->setContentsMargins(24, 20, 24, 20); layout->setSpacing(12);
+    layout->addWidget(label(tr("发现同名文件"), "title"));
+    auto *reason = label(conflict["reason"].toString()); reason->setObjectName("conflictReason"); layout->addWidget(reason);
+    auto *form = new QFormLayout; form->setSpacing(8);
+    auto *name = input("conflictFileName", tr("同名文件")); name->setReadOnly(true); name->setText(conflict["fileName"].toString());
+    auto *directory = input("conflictDirectory", tr("保存位置")); directory->setReadOnly(true); directory->setText(conflict["directory"].toString());
+    auto *alias = input("conflictAlias", tr("别名")); alias->setText(conflict["suggestedName"].toString());
+    form->addRow(tr("同名文件"), name); form->addRow(tr("保存位置"), directory); form->addRow(tr("别名"), alias); layout->addLayout(form);
+    layout->addWidget(label(tr("别名下载将保留原文件，可修改上方建议的名称。"), "muted"));
+    auto *warning = label(tr("重新下载将覆盖原文件并从头下载，清除已有续传进度。"), "error"); warning->setObjectName("restartWarning"); layout->addWidget(warning);
+    auto *error = label("", "error"); error->setObjectName("conflictError"); error->setMinimumHeight(24); layout->addWidget(error);
+    auto *actions = new QHBoxLayout; actions->addStretch();
+    auto *cancel = button(tr("取消下载"), "cancelConflict");
+    auto *restart = button(tr("重新下载"), "restartConflict"); restart->setEnabled(conflict["canRestart"].toBool());
+    if (!restart->isEnabled()) restart->setToolTip(conflict["reason"].toString());
+    auto *rename = button(tr("别名下载"), "renameConflict", true);
+    actions->addWidget(cancel); actions->addWidget(restart); actions->addWidget(rename); layout->addLayout(actions);
+    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+    connect(restart, &QPushButton::clicked, this, [this, conflict] {
+        choice = {{"key", conflict["key"]}, {"action", "restart"}, {"fileName", conflict["fileName"]}}; accept();
+    });
+    connect(rename, &QPushButton::clicked, this, [this, conflict, alias, error] {
+        const QString value = alias->text();
+        static const QRegularExpression invalid(R"([<>:"/\\|?*\x00-\x1f])");
+        static const QRegularExpression reserved(R"(^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(\.|$))", QRegularExpression::CaseInsensitiveOption);
+        if (value.trimmed().isEmpty() || value == "." || value == ".." || value.contains(invalid) ||
+            value.endsWith(' ') || value.endsWith('.') || reserved.match(value).hasMatch()) {
+            error->setText(tr("文件名无效，请填写有效的 Windows 文件名。")); alias->setFocus(); return;
+        }
+        choice = {{"key", conflict["key"]}, {"action", "rename"}, {"fileName", value.trimmed()}}; accept();
+    });
+    // None of the buttons is an implicit Enter action, especially overwrite.
+    QTimer::singleShot(0, alias, [alias] { alias->setFocus(); alias->selectAll(); });
+}
+
+DownloadOperation::DownloadOperation(BackendClient &backend, QWidget *parent) : QObject(parent), client(backend), window(parent)
+{
+    connect(&client, &BackendClient::stopped, this, [this] { finish({}, tr("下载服务已断开，请重新打开程序。")); });
+}
+
+void DownloadOperation::add(const QJsonObject &value) { adding = true; options = value; preflight(); }
+void DownloadOperation::command(const QString &value, const QString &taskId) { action = value; id = taskId; preflight(); }
+void DownloadOperation::cancel() { finish({}, {}, true); }
+
+QJsonArray DownloadOperation::parameters() const
+{
+    if (!adding) return {action, id, resolutions};
+    auto submitted = options; submitted["resolutions"] = resolutions; return {submitted};
+}
+
+void DownloadOperation::preflight()
+{
+    if (done) return;
+    client.call(adding ? "downloads.preflight" : "downloads.commandPreflight", parameters(), this,
+        [this](const QJsonValue &value, const QString &error) {
+            if (done) return;
+            if (!error.isEmpty()) { finish({}, error); return; }
+            const auto conflicts = value.toObject()["conflicts"].toArray();
+            if (conflicts.isEmpty()) { submit(); return; }
+            dialog = new DownloadConflictDialog(conflicts.first().toObject(), window);
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            connect(dialog, &QDialog::finished, this, [this](int result) {
+                if (done) return;
+                const auto choice = dialog->resolution(); dialog = nullptr;
+                if (result != QDialog::Accepted) { finish({}, {}, true); return; }
+                QJsonArray updated;
+                for (const auto &entry : resolutions) if (entry.toObject()["key"] != choice["key"]) updated.append(entry);
+                updated.append(choice); resolutions = updated; recheckedAfterSubmit = false; preflight();
+            });
+            dialog->open();
+        });
+}
+
+void DownloadOperation::submit()
+{
+    if (done) return;
+    client.call(adding ? "downloads.add" : "downloads.command", parameters(), this,
+        [this](const QJsonValue &value, const QString &error) {
+            if (done) return;
+            // A target can appear between preflight and submission. Only this
+            // specific rejection reopens choices; all other errors stay visible.
+            if (!recheckedAfterSubmit && error == tr("存在同名文件，请先选择别名下载、重新下载或取消下载。")) {
+                recheckedAfterSubmit = true; preflight(); return;
+            }
+            finish(value.toObject(), error);
+        });
+}
+
+void DownloadOperation::finish(const QJsonObject &state, const QString &error, bool cancelled)
+{
+    if (done) return;
+    done = true;
+    if (dialog) { dialog->reject(); dialog = nullptr; }
+    emit finished(state, error, cancelled); deleteLater();
 }
 
 NewDownloadDialog::NewDownloadDialog(BackendClient &backend, const QString &directory, QWidget *parent) : QDialog(parent), client(backend)
@@ -108,14 +209,22 @@ void NewDownloadDialog::addDownloads()
     QJsonObject options { {"sources", sources}, {"directory", submittedDirectory}, {"fileName", fileName->isEnabled() ? fileName->text() : ""},
         {"useProxy", useProxy->isChecked()}, {"proxyUrl", proxyUrl->text().trimmed()}, {"proxyToken", proxyToken->text()} };
     busy = true; submit->setEnabled(false); submit->setText(tr("正在添加…")); submit->setAccessibleName(submit->text()); cancelAdd->setEnabled(false); formBody->setEnabled(false); error->setText(tr("正在添加任务…"));
-    client.call("downloads.add", {options}, this, [this, submittedDirectory](const QJsonValue &result, const QString &message) {
+    operation = new DownloadOperation(client, this);
+    connect(operation, &DownloadOperation::finished, this, [this, submittedDirectory](const QJsonObject &result, const QString &message, bool cancelled) {
+        operation = nullptr;
         busy = false; submit->setEnabled(true); submit->setText(tr("添加下载")); submit->setAccessibleName(submit->text()); cancelAdd->setEnabled(true); formBody->setEnabled(true); refreshInputs();
+        if (cancelled) { error->setText(tr("已取消下载，可修改后重新添加。")); submit->setFocus(); return; }
         if (!message.isEmpty()) { error->setText(message); return; }
-        emit added(result.toObject(), submittedDirectory); accept();
+        emit added(result, submittedDirectory); accept();
     });
+    operation->add(options);
 }
 
-void NewDownloadDialog::reject() { if (!busy) QDialog::reject(); }
+void NewDownloadDialog::reject()
+{
+    if (operation && operation->waitingForChoice()) operation->cancel();
+    if (!busy) QDialog::reject();
+}
 
 CloudflareDialog::CloudflareDialog(BackendClient &backend, const QString &url, const QString &token, QWidget *parent)
     : QDialog(parent), client(backend), url(url), token(token)

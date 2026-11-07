@@ -224,7 +224,7 @@ void MainWindow::applyState(const QJsonObject &state)
     const QList<int> counts { model.rowCount(), active, pending, done, failed };
     const QStringList names { tr("全部任务"), tr("正在下载"), tr("等待 / 暂停"), tr("已完成"), tr("下载失败") };
     for (int i = 0; i < navigation.size(); ++i) { navigation[i]->setText(names[i] + "   " + QString::number(counts[i])); navigation[i]->setAccessibleName(names[i] + tr("，%1 个任务").arg(counts[i])); }
-    pauseAll->setEnabled(available && pausable > 0); resumeAll->setEnabled(available && resumable > 0); clear->setEnabled(available && done > 0);
+    pauseAll->setEnabled(available && pausable > 0); resumeAll->setEnabled(available && !commandOperation && resumable > 0); clear->setEnabled(available && done > 0);
     footer->setText("v" + version + tr("  ·  下载服务已连接"));
     if (!state["warning"].toString().isEmpty()) showError(state["warning"].toString());
     updateEmpty(); updateSelection();
@@ -259,7 +259,7 @@ void MainWindow::updateEmpty()
 void MainWindow::updateSelection()
 {
     const auto item = selected(); const bool selectedItem = !item.isEmpty(); const bool has = selectedItem && available; const int status = item["status"].toInt(-1);
-    pause->setEnabled(has && (status == 0 || status == 1)); resume->setEnabled(has && (status == 3 || status == 5));
+    pause->setEnabled(has && (status == 0 || status == 1)); resume->setEnabled(has && !commandOperation && (status == 3 || status == 5));
     resume->setText(status == 5 ? tr("重试下载") : tr("继续下载")); resume->setAccessibleName(resume->text()); remove->setEnabled(has && status != 1 && status != 2); folder->setEnabled(has);
     if (!available) { pauseAll->setEnabled(false); resumeAll->setEnabled(false); clear->setEnabled(false); }
     detailBody->setVisible(selectedItem); selectionHint->setVisible(!selectedItem);
@@ -277,7 +277,19 @@ void MainWindow::updateSelection()
 
 void MainWindow::command(const QString &action, const QString &id)
 {
-    if (!available) return;
+    if (!available || closing || commandOperation) return;
+    if (action == "resume" || action == "resumeAll") {
+        commandOperation = new DownloadOperation(client, this); resume->setEnabled(false); resumeAll->setEnabled(false);
+        connect(commandOperation, &DownloadOperation::finished, this, [this](const QJsonObject &state, const QString &error, bool cancelled) {
+            commandOperation = nullptr;
+            if (closing) return;
+            if (!error.isEmpty()) showError(error);
+            else if (cancelled) notice->setText(tr("已取消下载。"));
+            else { notice->clear(); applyState(state); }
+            updateSelection(); refresh();
+        });
+        commandOperation->command(action, id); return;
+    }
     client.call("downloads.command", {action, id}, this, [this](const QJsonValue &result, const QString &error) {
         if (!error.isEmpty()) showError(error); else { notice->clear(); applyState(result.toObject()); }
     });
@@ -347,5 +359,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     if (shutdownComplete) { event->accept(); return; }
     event->ignore();
     if (closing) return;
-    closing = true; poll.stop(); setEnabled(false); setWindowTitle(tr("正在暂停任务并保存下载列表…")); client.stop();
+    closing = true;
+    if (commandOperation) commandOperation->cancel();
+    poll.stop(); setEnabled(false); setWindowTitle(tr("正在暂停任务并保存下载列表…")); client.stop();
 }

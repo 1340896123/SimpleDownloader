@@ -1,6 +1,7 @@
 #pragma once
 #include "BackendClient.h"
 #include <QDialog>
+#include <QPointer>
 
 class QLabel;
 class QLineEdit;
@@ -10,6 +11,42 @@ class QCheckBox;
 class QComboBox;
 class QProgressBar;
 class QToolButton;
+
+class DownloadConflictDialog : public QDialog
+{
+    Q_OBJECT
+public:
+    explicit DownloadConflictDialog(const QJsonObject &conflict, QWidget *parent = nullptr);
+    QJsonObject resolution() const { return choice; }
+private:
+    QJsonObject choice;
+};
+
+// One asynchronous operation owns preflight, user choices, and final submission.
+class DownloadOperation : public QObject
+{
+    Q_OBJECT
+public:
+    DownloadOperation(BackendClient &client, QWidget *parent);
+    void add(const QJsonObject &options);
+    void command(const QString &action, const QString &id);
+    bool waitingForChoice() const { return !dialog.isNull(); }
+    void cancel();
+signals:
+    void finished(const QJsonObject &state, const QString &error, bool cancelled);
+private:
+    BackendClient &client;
+    QPointer<QWidget> window;
+    QPointer<DownloadConflictDialog> dialog;
+    QJsonObject options;
+    QJsonArray resolutions;
+    QString action, id;
+    bool adding = false, done = false, recheckedAfterSubmit = false;
+    QJsonArray parameters() const;
+    void preflight();
+    void submit();
+    void finish(const QJsonObject &state = {}, const QString &error = {}, bool cancelled = false);
+};
 
 class NewDownloadDialog : public QDialog
 {
@@ -30,6 +67,7 @@ private:
     QToolButton *proxyToggle;
     QPushButton *submit, *quickConnect, *cancelAdd;
     bool busy = false;
+    QPointer<DownloadOperation> operation;
     void refreshInputs();
     void addDownloads();
 };

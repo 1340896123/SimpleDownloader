@@ -88,6 +88,22 @@ bool inside(QWidget *widget, QWidget *container)
     return widget->isVisibleTo(container) && container->rect().contains(QRect(widget->mapTo(container, QPoint()), widget->size()));
 }
 
+DownloadConflictDialog *visibleConflict(QWidget &parent)
+{
+    for (auto *dialog : parent.findChildren<DownloadConflictDialog *>()) if (dialog->isVisible()) return dialog;
+    return nullptr;
+}
+
+bool writeFile(const QString &path, const QByteArray &contents)
+{
+    QFile file(path); return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+}
+
+QByteArray readFile(const QString &path)
+{
+    QFile file(path); if (!file.open(QIODevice::ReadOnly)) return {}; return file.readAll();
+}
+
 auto stopOnExit(BackendClient &client)
 {
     return qScopeGuard([&client] {
@@ -121,6 +137,9 @@ private slots:
     void desktop1080p();
     void firstDownload();
     void newDownloadOptions();
+    void duplicateDownloadChoices();
+    void duplicateBatchAndRetry();
+    void duplicateDownloadDisconnect();
     void openCompletedDownload();
     void revealDownloadedFile();
     void missingBackend();
@@ -293,6 +312,116 @@ void UiChecks::newDownloadOptions()
     QCOMPARE(saved.findChild<QLineEdit *>("proxyUrl")->text(), "https://ui-test.example.workers.dev");
     QCOMPARE(saved.findChild<QLineEdit *>("proxyToken")->text(), "ui-test-proxy-token");
     saved.close(); QSignalSpy stopped(&client, &BackendClient::stopped); client.stop(); QTRY_VERIFY_WITH_TIMEOUT(!stopped.isEmpty(), 15000);
+}
+
+void UiChecks::duplicateDownloadChoices()
+{
+    QTemporaryDir temporary; QVERIFY(temporary.isValid());
+    const QString original = temporary.filePath("archive.zip"), occupiedAlias = temporary.filePath("archive (1).zip");
+    QVERIFY(writeFile(original, "original file")); QVERIFY(writeFile(occupiedAlias, "existing alias"));
+    BackendClient client; const auto cleanup = stopOnExit(client);
+    client.start(qEnvironmentVariable("SD_TEST_BACKEND"), temporary.path()); QTRY_VERIFY(client.running());
+    NewDownloadDialog dialog(client, temporary.path()); dialog.show(); QSignalSpy added(&dialog, &NewDownloadDialog::added);
+    auto *source = dialog.findChild<QPlainTextEdit *>("source"); const QString url = "http://127.0.0.1:1/archive.zip"; source->setPlainText(url);
+    auto *submit = dialog.findChild<QPushButton *>("submitDownload"); submit->click();
+    QTRY_VERIFY(visibleConflict(dialog)); auto *conflict = visibleConflict(dialog);
+    auto *alias = conflict->findChild<QLineEdit *>("conflictAlias"); QCOMPARE(alias->text(), "archive (2).zip");
+    QTRY_VERIFY(alias->hasFocus()); QVERIFY(!submit->isEnabled()); submit->click(); QCOMPARE(added.size(), 0);
+    for (const auto *name : {"cancelConflict", "restartConflict", "renameConflict"}) {
+        auto *action = conflict->findChild<QPushButton *>(name); QVERIFY(inside(action, conflict)); QVERIFY(!action->isDefault());
+    }
+    QVERIFY(conflict->findChild<QLabel *>("restartWarning")->text().contains(QString::fromUtf8("覆盖原文件")));
+    QVERIFY(conflict->grab().save(screenshots() + "/duplicate-download-choices.png"));
+    // Pressing Enter in the filename field must not implicitly overwrite.
+    QTest::keyClick(alias, Qt::Key_Return); QVERIFY(conflict->isVisible()); QCOMPARE(readFile(original), QByteArray("original file"));
+    alias->setText("CON.zip"); conflict->findChild<QPushButton *>("renameConflict")->click();
+    QVERIFY(conflict->findChild<QLabel *>("conflictError")->text().contains(QString::fromUtf8("文件名无效")));
+    alias->setText("archive (1).zip"); conflict->findChild<QPushButton *>("renameConflict")->click();
+    QTRY_VERIFY(visibleConflict(dialog)); conflict = visibleConflict(dialog);
+    QCOMPARE(conflict->findChild<QLineEdit *>("conflictFileName")->text(), "archive (1).zip");
+    QTest::keyClick(conflict, Qt::Key_Escape);
+    QTRY_VERIFY(submit->isEnabled()); QVERIFY(dialog.isVisible()); QCOMPARE(source->toPlainText(), url); QCOMPARE(added.size(), 0);
+    bool listed = false; QJsonObject state;
+    client.call("downloads.list", {}, &dialog, [&](const QJsonValue &result, const QString &error) { state = result.toObject(); listed = error.isEmpty(); });
+    QTRY_VERIFY(listed); QCOMPARE(state["items"].toArray().size(), 0); QCOMPARE(readFile(original), QByteArray("original file"));
+    submit->click(); QTRY_VERIFY(visibleConflict(dialog)); visibleConflict(dialog)->findChild<QPushButton *>("cancelConflict")->click();
+    QTRY_VERIFY(submit->isEnabled()); QCOMPARE(added.size(), 0); QCOMPARE(source->toPlainText(), url);
+    submit->click(); QTRY_VERIFY(visibleConflict(dialog)); visibleConflict(dialog)->close();
+    QTRY_VERIFY(submit->isEnabled()); QCOMPARE(added.size(), 0);
+    submit->click(); QTRY_VERIFY(visibleConflict(dialog));
+    visibleConflict(dialog)->findChild<QLineEdit *>("conflictAlias")->setText("chosen-alias.zip");
+    visibleConflict(dialog)->findChild<QPushButton *>("renameConflict")->click();
+    QTRY_COMPARE(added.size(), 1); QVERIFY(!dialog.isVisible());
+    QCOMPARE(added.at(0).at(0).toJsonObject()["items"].toArray().first().toObject()["name"].toString(), "chosen-alias.zip");
+    QCOMPARE(readFile(original), QByteArray("original file")); QCOMPARE(readFile(occupiedAlias), QByteArray("existing alias"));
+    // A fresh submission proves the explicit restart button reaches the native worker.
+    const QString restartTarget = temporary.filePath("restart.bin"); QVERIFY(writeFile(restartTarget, "replace only after choice"));
+    NewDownloadDialog restart(client, temporary.path()); restart.show(); QSignalSpy restarted(&restart, &NewDownloadDialog::added);
+    restart.findChild<QPlainTextEdit *>("source")->setPlainText("http://127.0.0.1:1/restart.bin");
+    restart.findChild<QPushButton *>("submitDownload")->click(); QTRY_VERIFY(visibleConflict(restart));
+    QCOMPARE(readFile(restartTarget), QByteArray("replace only after choice"));
+    visibleConflict(restart)->findChild<QPushButton *>("restartConflict")->click();
+    QTRY_COMPARE(restarted.size(), 1); QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(restartTarget), 15000);
+}
+
+void UiChecks::duplicateBatchAndRetry()
+{
+    QTemporaryDir temporary; QVERIFY(temporary.isValid()); BackendClient client; const auto cleanup = stopOnExit(client);
+    client.start(qEnvironmentVariable("SD_TEST_BACKEND"), temporary.path()); QTRY_VERIFY(client.running());
+    NewDownloadDialog batch(client, temporary.path()); batch.show(); QSignalSpy added(&batch, &NewDownloadDialog::added);
+    batch.findChild<QPlainTextEdit *>("source")->setPlainText("http://127.0.0.1:1/a/same.bin\nhttp://127.0.0.1:1/b/same.bin");
+    batch.findChild<QPushButton *>("submitDownload")->click(); QTRY_VERIFY(visibleConflict(batch));
+    QVERIFY(!visibleConflict(batch)->findChild<QPushButton *>("restartConflict")->isEnabled());
+    visibleConflict(batch)->findChild<QPushButton *>("renameConflict")->click();
+    QTRY_COMPARE(added.size(), 1); const auto items = added.at(0).at(0).toJsonObject()["items"].toArray();
+    QCOMPARE(items.size(), 2); QCOMPARE(items[0].toObject()["name"].toString(), "same.bin"); QCOMPARE(items[1].toObject()["name"].toString(), "same (1).bin");
+    NewDownloadDialog occupied(client, temporary.path()); occupied.show();
+    occupied.findChild<QPlainTextEdit *>("source")->setPlainText("http://127.0.0.1:1/same.bin");
+    occupied.findChild<QPushButton *>("submitDownload")->click(); QTRY_VERIFY(visibleConflict(occupied));
+    QVERIFY(!visibleConflict(occupied)->findChild<QPushButton *>("restartConflict")->isEnabled());
+    visibleConflict(occupied)->findChild<QPushButton *>("cancelConflict")->click(); QTRY_VERIFY(occupied.findChild<QPushButton *>("submitDownload")->isEnabled()); occupied.close();
+    QVERIFY(QDir().mkpath(temporary.filePath("folder.bin")));
+    NewDownloadDialog folder(client, temporary.path()); folder.show();
+    folder.findChild<QPlainTextEdit *>("source")->setPlainText("http://127.0.0.1:1/folder.bin");
+    folder.findChild<QPushButton *>("submitDownload")->click(); QTRY_VERIFY(visibleConflict(folder));
+    QVERIFY(!visibleConflict(folder)->findChild<QPushButton *>("restartConflict")->isEnabled());
+    // Closing the parent while choosing must cancel without submitting.
+    folder.close(); QTRY_VERIFY(!folder.isVisible()); QVERIFY(!visibleConflict(folder)); QVERIFY(QDir(temporary.filePath("folder.bin")).exists());
+    QSignalSpy stopped(&client, &BackendClient::stopped); client.stop(); QTRY_VERIFY_WITH_TIMEOUT(!stopped.isEmpty(), 15000);
+
+    QTemporaryDir retryData; QVERIFY(retryData.isValid()); QVERIFY(seedHistory(retryData.path()));
+    QVERIFY(writeFile(retryData.filePath(names[0]), "paused existing file")); QVERIFY(writeFile(retryData.filePath(names[2]), "failed existing file"));
+    BackendClient retryClient; const auto retryCleanup = stopOnExit(retryClient);
+    MainWindow window(retryClient); window.resize(1100, 760); window.show(); retryClient.start(qEnvironmentVariable("SD_TEST_BACKEND"), retryData.path());
+    auto *table = window.findChild<QTableView *>("downloadTable"); QTRY_COMPARE(table->model()->rowCount(), 4); table->selectRow(2);
+    auto *retry = window.findChild<QPushButton *>("resumeTask"); retry->click(); QTRY_VERIFY(visibleConflict(window)); QVERIFY(!retry->isEnabled());
+    visibleConflict(window)->findChild<QPushButton *>("cancelConflict")->click(); QTRY_VERIFY(retry->isEnabled());
+    QCOMPARE(table->model()->index(2, 0).data(Qt::UserRole).toJsonObject()["status"].toInt(), 5);
+    retry->click(); QTRY_VERIFY(visibleConflict(window));
+    visibleConflict(window)->findChild<QLineEdit *>("conflictAlias")->setText("retry-renamed.pdf"); visibleConflict(window)->findChild<QPushButton *>("renameConflict")->click();
+    QTRY_COMPARE(table->model()->index(2, 0).data().toString(), "retry-renamed.pdf"); QCOMPARE(readFile(retryData.filePath(names[2])), QByteArray("failed existing file"));
+    auto *resumeAll = window.findChild<QPushButton *>("resumeAll"); QTRY_VERIFY(resumeAll->isEnabled()); resumeAll->click(); QTRY_VERIFY(visibleConflict(window));
+    QCOMPARE(visibleConflict(window)->findChild<QLineEdit *>("conflictFileName")->text(), names[0]); QVERIFY(!resumeAll->isEnabled());
+    QTest::keyClick(visibleConflict(window), Qt::Key_Escape); QTRY_VERIFY(resumeAll->isEnabled());
+    QCOMPARE(table->model()->index(0, 0).data(Qt::UserRole).toJsonObject()["status"].toInt(), 3);
+    resumeAll->click(); QTRY_VERIFY(visibleConflict(window));
+    visibleConflict(window)->findChild<QLineEdit *>("conflictAlias")->setText("resume-all-renamed.zip"); visibleConflict(window)->findChild<QPushButton *>("renameConflict")->click();
+    QTRY_COMPARE(table->model()->index(0, 0).data().toString(), "resume-all-renamed.zip");
+    QCOMPARE(readFile(retryData.filePath(names[0])), QByteArray("paused existing file"));
+    window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 15000);
+}
+
+void UiChecks::duplicateDownloadDisconnect()
+{
+    QTemporaryDir temporary; QVERIFY(temporary.isValid()); QVERIFY(writeFile(temporary.filePath("existing.bin"), "keep original"));
+    BackendClient client; const auto cleanup = stopOnExit(client);
+    client.start(qEnvironmentVariable("SD_TEST_BACKEND"), temporary.path()); QTRY_VERIFY(client.running());
+    NewDownloadDialog dialog(client, temporary.path()); dialog.show(); QSignalSpy added(&dialog, &NewDownloadDialog::added);
+    dialog.findChild<QPlainTextEdit *>("source")->setPlainText("http://127.0.0.1:1/existing.bin");
+    dialog.findChild<QPushButton *>("submitDownload")->click(); QTRY_VERIFY(visibleConflict(dialog));
+    client.stop(); QTRY_VERIFY(!visibleConflict(dialog)); QTRY_VERIFY(dialog.findChild<QPushButton *>("submitDownload")->isEnabled());
+    QVERIFY(!dialog.findChild<QLabel *>("addError")->text().isEmpty()); QCOMPARE(added.size(), 0);
+    QCOMPARE(readFile(temporary.filePath("existing.bin")), QByteArray("keep original")); dialog.close();
 }
 
 void UiChecks::openCompletedDownload()

@@ -2,6 +2,7 @@
 #include "BackendClient.h"
 #include "DownloadModel.h"
 #include <QMainWindow>
+#include <QPointer>
 #include <QTimer>
 
 class QLabel;
@@ -12,6 +13,7 @@ class QSpinBox;
 class QStackedWidget;
 class QTableView;
 class QToolButton;
+class DownloadOperation;
 
 class MainWindow : public QMainWindow
 {
@@ -40,6 +42,7 @@ private:
     QList<QPushButton *> navigation;
     QString defaultDirectory, version;
     bool fetching = false, closing = false, shutdownComplete = false, available = false, serviceFailed = false;
+    QPointer<DownloadOperation> commandOperation;
     int currentCategory = 0;
     QJsonObject selected() const;
     void applyState(const QJsonObject &state);
