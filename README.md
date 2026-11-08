@@ -1,6 +1,6 @@
 # 简易下载器
 
-Windows 10 / 11 x64 发布页与安装包：[https://sdown.123756.xyz/](https://sdown.123756.xyz/)。当前版本 **1.0.2**。
+Windows 10 / 11 x64 发布页与安装包：[https://sdown.123756.xyz/](https://sdown.123756.xyz/)。当前版本 **1.0.3**。
 
 当前版本使用 **Qt 6 Widgets（C++17）界面 + .NET 8 后端**。`SimpleDownloader.exe` 是原生 Qt 桌面程序，使用 `QProcess` 启动同目录的 `SimpleDownloader.Backend.exe`。两者通过匿名标准输入 / 输出管道使用 **JSON-RPC 2.0** 通信，服务端采用 [Microsoft StreamJsonRpc](https://github.com/microsoft/vs-streamjsonrpc)，不监听网络端口。Qt 使用模型、筛选器和视图管理任务列表，参考 [qBittorrent](https://github.com/qbittorrent/qBittorrent/tree/master/src/gui) 的结构；下载协议和迅雷 SDK 保持原有实现。
 
@@ -60,7 +60,7 @@ Cloudflare 代理选项保留，仅用于 HTTP/HTTPS 源站访问。下载仍由
 .\build-installer.ps1
 ```
 
-产物为 `bin\installer\SimpleDownloader-Setup-1.0.2-win-x64.exe`，旁边附带 SHA-256 校验文件。安装包包含 Qt 界面和运行库、.NET 运行时和迅雷引擎，默认安装到 `%LOCALAPPDATA%\Programs\SimpleDownloader`，无需管理员权限，提供开始菜单、可选桌面快捷方式和系统卸载入口。卸载只删除随包安装的文件，保留代理配置、下载文件及引擎缓存。可用 `-QtDirectory`、`-Version 1.0.2`、`-ThunderSdkDirectory "SDK 目录"`、`-Makensis "makensis.exe 路径"` 自定义构建。使用 `-PublishedDirectory bin\qt` 可打包已验证的 Qt + .NET 发布目录；会核对前后端版本并排除 `proxy.json` 等用户配置。
+产物为 `bin\installer\SimpleDownloader-Setup-1.0.3-win-x64.exe`，旁边附带 SHA-256 校验文件。安装包包含 Qt 界面和运行库、.NET 运行时和迅雷引擎，默认安装到 `%LOCALAPPDATA%\Programs\SimpleDownloader`，无需管理员权限，提供开始菜单、可选桌面快捷方式和系统卸载入口。卸载只删除随包安装的文件，保留代理配置、下载文件及引擎缓存。可用 `-QtDirectory`、`-Version 1.0.3`、`-ThunderSdkDirectory "SDK 目录"`、`-Makensis "makensis.exe 路径"` 自定义构建。使用 `-PublishedDirectory bin\qt` 可打包已验证的 Qt + .NET 发布目录；会核对前后端版本并排除 `proxy.json` 等用户配置。
 
 集成验证：
 

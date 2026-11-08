@@ -4,7 +4,7 @@ param(
     [string]$InstallerPath,
     [string]$BaseUrl = 'https://sdown.123756.xyz',
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'bin\website'),
-    [string[]]$ReleaseNotes = @('更新为 Qt 下载管理界面，优化任务分类、搜索、新建下载和失败恢复。', '修复下载速度反复闪为 0：使用 3 秒滑动窗口统计，持续停止传输后速度会归零，暂停和完成立即归零。')
+    [string[]]$ReleaseNotes = @('新增任务右键菜单，可打开文件或目录、继续或重试、暂停、复制链接或路径及移除记录；任务详情支持一键复制下载链接，列表支持 Ctrl+C。', '支持双击已完成任务或按 Enter 打开文件，打开目录时在资源管理器中定位文件。', '新建、重试或全部继续时遇到同名下载目标，可选择别名下载、重新下载或取消，避免意外覆盖已有文件。')
 )
 
 $ErrorActionPreference = 'Stop'
