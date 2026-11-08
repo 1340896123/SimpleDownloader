@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QContextMenuEvent>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -16,6 +17,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMimeData>
+#include <QMenu>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -133,6 +136,12 @@ DWORD testBackendProcess()
     } while (Process32NextW(snapshot, &entry));
     CloseHandle(snapshot); return result;
 }
+
+void requestTaskMenu(QTableView *table, const QPoint &point)
+{
+    QContextMenuEvent event(QContextMenuEvent::Mouse, point, table->viewport()->mapToGlobal(point));
+    QApplication::sendEvent(table->viewport(), &event);
+}
 }
 
 class UiChecks : public QObject
@@ -148,6 +157,7 @@ private slots:
     void openCompletedDownload();
     void revealDownloadedFile();
     void copyDownloadValues();
+    void taskContextMenu();
     void missingBackend();
     void disconnectedBackend();
 };
@@ -643,6 +653,74 @@ void UiChecks::copyDownloadValues()
     QCOMPARE(QApplication::clipboard()->text(), "no selection"); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 15000);
 }
 
+void UiChecks::taskContextMenu()
+{
+    QTemporaryDir temporary; QVERIFY(temporary.isValid()); QVERIFY(seedHistory(temporary.path()));
+    QVERIFY(writeFile(temporary.filePath(names[1]), "never execute this fixture"));
+    QVERIFY(writeFile(temporary.filePath(names[2]), "keep this local file"));
+    auto previous = std::make_unique<QMimeData>();
+    if (const auto *contents = QApplication::clipboard()->mimeData())
+        for (const auto &format : contents->formats()) previous->setData(format, contents->data(format));
+    const auto restoreClipboard = qScopeGuard([&previous] { QApplication::clipboard()->setMimeData(previous.release()); });
+    FileOpenProbe opened; QDesktopServices::setUrlHandler("file", &opened, "record");
+    const auto restoreHandler = qScopeGuard([] { QDesktopServices::unsetUrlHandler("file"); });
+    BackendClient client; MainWindow window(client); window.resize(1100, 760); window.show(); const auto cleanup = stopOnExit(client);
+    client.start(qEnvironmentVariable("SD_TEST_BACKEND"), temporary.path());
+    auto *table = window.findChild<QTableView *>("downloadTable"); auto *search = window.findChild<QLineEdit *>("search");
+    auto *menu = window.findChild<QMenu *>("taskContextMenu"); QVERIFY(menu);
+    auto *open = menu->findChild<QAction *>("menuOpenFile"); auto *resume = menu->findChild<QAction *>("menuResumeTask");
+    auto *pause = menu->findChild<QAction *>("menuPauseTask"); auto *remove = menu->findChild<QAction *>("menuRemoveTask");
+    auto *copy = window.findChild<QAction *>("copyDownloadLink");
+    QVERIFY(open); QVERIFY(resume); QVERIFY(pause); QVERIFY(remove); QVERIFY(menu->actions().contains(copy));
+    QTRY_COMPARE(table->model()->rowCount(), 4);
+    const auto rowPoint = [table](int row, int column = 0) { return table->visualRect(table->model()->index(row, column)).center(); };
+    const auto clickAction = [menu](QAction *action) { QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(action).center()); };
+
+    // A context event must select its own row, including a non-name column.
+    table->selectRow(0); requestTaskMenu(table, rowPoint(1, 4)); QTRY_VERIFY(menu->isVisible());
+    QCOMPARE(table->currentIndex().row(), 1); QVERIFY(open->isEnabled()); QVERIFY(!resume->isEnabled()); QVERIFY(!pause->isEnabled());
+    QVERIFY(remove->isEnabled()); QVERIFY(inside(window.findChild<QPushButton *>("copyLinkButton"), &window));
+    requestTaskMenu(table, rowPoint(1)); QTRY_VERIFY(menu->isVisible());
+    auto screenshot = window.grab();
+    { QPainter painter(&screenshot); painter.drawPixmap(menu->mapToGlobal(QPoint()) - window.mapToGlobal(QPoint()), menu->grab()); }
+    QVERIFY(screenshot.save(screenshots() + "/task-context-menu-1100x760.png"));
+    clickAction(open); QTRY_VERIFY(!menu->isVisible()); QCOMPARE(opened.urls.size(), 1);
+    QCOMPARE(opened.urls.last(), QUrl::fromLocalFile(temporary.filePath(names[1])));
+
+    requestTaskMenu(table, rowPoint(0, 2)); QTRY_VERIFY(menu->isVisible());
+    QVERIFY(!open->isEnabled()); QVERIFY(resume->isEnabled()); QVERIFY(!pause->isEnabled());
+    QCOMPARE(resume->text(), QString::fromUtf8("继续下载"));
+    // Blank space cannot expose actions for a previously selected task.
+    search->setText(names[0]); QTRY_COMPARE(table->model()->rowCount(), 1);
+    const QPoint blank = table->viewport()->rect().bottomRight() - QPoint(8, 8); QVERIFY(!table->indexAt(blank).isValid());
+    requestTaskMenu(table, blank); QVERIFY(!menu->isVisible());
+    search->clear(); QTRY_COMPARE(table->model()->rowCount(), 4);
+    table->clearSelection(); window.activateWindow(); table->setFocus(); QTRY_VERIFY(table->hasFocus());
+    QTest::keyClick(table, Qt::Key_F10, Qt::ShiftModifier); QVERIFY(!menu->isVisible());
+    table->selectRow(2); QTest::keyClick(table, Qt::Key_F10, Qt::ShiftModifier); QTRY_VERIFY(menu->isVisible());
+    QCOMPARE(resume->text(), QString::fromUtf8("重试下载")); QVERIFY(resume->isEnabled());
+    clickAction(resume); QTRY_VERIFY(visibleConflict(window)); QVERIFY(!resume->isEnabled()); QVERIFY(!remove->isEnabled());
+    QCOMPARE(readFile(temporary.filePath(names[2])), QByteArray("keep this local file"));
+    visibleConflict(window)->findChild<QPushButton *>("cancelConflict")->click(); QTRY_VERIFY(resume->isEnabled());
+    window.activateWindow(); table->setFocus(); QTRY_VERIFY(table->hasFocus());
+    QTest::keyClick(table, Qt::Key_F10, Qt::ShiftModifier); QTRY_VERIFY(menu->isVisible());
+    QTest::keyClick(menu, Qt::Key_Escape); QTRY_VERIFY(!menu->isVisible());
+    table->setFocus(); QTest::keyClick(table, Qt::Key_Menu); QTRY_VERIFY(menu->isVisible());
+    table->selectRow(0); QVERIFY(!menu->isVisible());
+
+    search->setText(names[2]); QTRY_COMPARE(table->model()->rowCount(), 1);
+    requestTaskMenu(table, rowPoint(0, 3)); QTRY_VERIFY(menu->isVisible()); clickAction(copy);
+    QCOMPARE(QApplication::clipboard()->text(), "https://example.invalid/" + names[2]); QVERIFY(!menu->isVisible());
+    requestTaskMenu(table, rowPoint(0)); QTRY_VERIFY(menu->isVisible()); search->setText("no matching task");
+    QTRY_VERIFY(!menu->isVisible());
+    search->setText(names[2]); QTRY_COMPARE(table->model()->rowCount(), 1);
+    requestTaskMenu(table, rowPoint(0)); QTRY_VERIFY(menu->isVisible()); clickAction(remove);
+    QTRY_COMPARE(table->model()->rowCount(), 0); QCOMPARE(readFile(temporary.filePath(names[2])), QByteArray("keep this local file"));
+    search->clear(); QTRY_COMPARE(table->model()->rowCount(), 3);
+    requestTaskMenu(table, rowPoint(0)); QTRY_VERIFY(menu->isVisible()); window.close(); QVERIFY(!menu->isVisible());
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 15000);
+}
+
 void UiChecks::missingBackend()
 {
     QTemporaryDir temporary; BackendClient client; MainWindow window(client); window.resize(1100, 760); window.show();
@@ -665,6 +743,8 @@ void UiChecks::disconnectedBackend()
     client.start(qEnvironmentVariable("SD_TEST_BACKEND"), temporary.path());
     auto *table = window.findChild<QTableView *>("downloadTable"); QTRY_COMPARE(table->model()->rowCount(), 4); table->selectRow(0);
     const auto directory = window.findChild<QLineEdit *>("detailDirectory")->text();
+    requestTaskMenu(table, table->visualRect(table->model()->index(0, 0)).center());
+    auto *menu = window.findChild<QMenu *>("taskContextMenu"); QTRY_VERIFY(menu->isVisible());
     const DWORD child = testBackendProcess(); QVERIFY2(child != 0, "Expected exactly one backend owned by this test process");
     const HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, child); QVERIFY(process != nullptr);
     const bool terminated = TerminateProcess(process, 99) != 0; CloseHandle(process); QVERIFY(terminated);
@@ -675,6 +755,16 @@ void UiChecks::disconnectedBackend()
     for (const auto *name : {"newDownload", "pauseAll", "resumeAll", "clearCompleted", "pauseTask", "resumeTask", "openFolder", "removeTask"})
         QVERIFY2(!window.findChild<QPushButton *>(name)->isEnabled(), name);
     QVERIFY(!window.findChild<QSpinBox *>("parallel")->isEnabled());
+    // A menu already open when the service exits must update immediately.
+    QVERIFY(menu->isVisible());
+    for (const auto *name : {"menuOpenFile", "menuOpenFolder", "menuResumeTask", "menuPauseTask", "menuRemoveTask"})
+        QVERIFY2(!menu->findChild<QAction *>(name)->isEnabled(), name);
+    auto *copy = window.findChild<QAction *>("copyDownloadLink"); QVERIFY(copy->isEnabled());
+    auto previous = std::make_unique<QMimeData>();
+    if (const auto *contents = QApplication::clipboard()->mimeData())
+        for (const auto &format : contents->formats()) previous->setData(format, contents->data(format));
+    const auto restoreClipboard = qScopeGuard([&previous] { QApplication::clipboard()->setMimeData(previous.release()); });
+    copy->trigger(); QCOMPARE(QApplication::clipboard()->text(), "https://example.invalid/" + names[0]); menu->close();
     const auto point = table->visualRect(table->model()->index(1, 0)).center();
     QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, point);
     QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, point); QCOMPARE(opened.urls.size(), 0);

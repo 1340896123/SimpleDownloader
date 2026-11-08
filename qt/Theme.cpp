@@ -61,6 +61,11 @@ void applyTheme(QApplication &app)
         QProgressBar { border: 0; background: #E2E8F0; border-radius: 3px; min-height: 6px; max-height: 6px; }
         QProgressBar::chunk { background: #2563EB; border-radius: 3px; }
         QCheckBox { color: #334155; spacing: 8px; }
+        QMenu { background: white; color: #334155; border: 1px solid #CBD5E1; padding: 4px; }
+        QMenu::item { padding: 7px 24px; }
+        QMenu::item:selected { color: #1E3A8A; background: #EFF6FF; }
+        QMenu::item:disabled { color: #64748B; }
+        QMenu::separator { height: 1px; background: #E2E8F0; margin: 4px 8px; }
         QToolTip { color: #1E293B; background: white; border: 1px solid #CBD5E1; padding: 6px; }
     )");
 }

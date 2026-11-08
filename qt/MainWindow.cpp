@@ -6,6 +6,7 @@
 #include <QButtonGroup>
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QContextMenuEvent>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
@@ -15,6 +16,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QShortcut>
@@ -123,7 +125,8 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     auto *listCard = card(); auto *listLayout = new QVBoxLayout(listCard); listLayout->setContentsMargins(0, 0, 0, 0); listLayout->setSpacing(0);
     filter.setSourceModel(&model); filter.setDynamicSortFilter(true);
     table = new QTableView; table->setObjectName("downloadTable"); table->setAccessibleName(tr("下载任务列表")); table->setModel(&filter);
-    table->setToolTip(tr("双击已完成任务打开文件，也可选中后按 Enter。"));
+    table->setToolTip(tr("双击已完成任务或按 Enter 打开文件；右键查看更多操作，Ctrl+C 复制下载链接。"));
+    table->installEventFilter(this); table->viewport()->installEventFilter(this);
     connect(table, &QTableView::doubleClicked, this, [this](const QModelIndex &index) { openDownloadedFile(index.data(Qt::UserRole).toJsonObject()); });
     table->setSelectionBehavior(QAbstractItemView::SelectRows); table->setSelectionMode(QAbstractItemView::SingleSelection); table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setShowGrid(false); table->setAlternatingRowColors(false); table->setWordWrap(false); table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); table->setMinimumHeight(180);
@@ -182,6 +185,18 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     connect(resume, &QPushButton::clicked, this, [this] { command("resume", selected()["id"].toString()); });
     connect(remove, &QPushButton::clicked, this, [this] { command("remove", selected()["id"].toString()); });
     connect(folder, &QPushButton::clicked, this, &MainWindow::openDirectory);
+    taskMenu = new QMenu(this); taskMenu->setObjectName("taskContextMenu"); taskMenu->setAccessibleName(tr("任务操作")); taskMenu->setToolTipsVisible(true);
+    openFileAction = taskMenu->addAction(tr("打开文件")); openFileAction->setObjectName("menuOpenFile");
+    connect(openFileAction, &QAction::triggered, this, [this] { openDownloadedFile(selected()); });
+    const auto addMenuButton = [this](QPushButton *source, const QString &name) {
+        auto *action = taskMenu->addAction(source->text()); action->setObjectName(name); action->setToolTip(source->toolTip());
+        connect(action, &QAction::triggered, source, &QPushButton::click); menuButtons.append({action, source});
+    };
+    addMenuButton(folder, "menuOpenFolder"); taskMenu->addSeparator();
+    addMenuButton(resume, "menuResumeTask"); addMenuButton(pause, "menuPauseTask"); taskMenu->addSeparator();
+    taskMenu->addAction(copyLinkAction); taskMenu->addAction(copyNameAction); taskMenu->addAction(copyPathAction); taskMenu->addSeparator();
+    addMenuButton(remove, "menuRemoveTask");
+    connect(taskMenu, &QMenu::aboutToHide, this, [this] { menuTaskId.clear(); });
     connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, &MainWindow::updateSelection);
     auto *bottom = new QHBoxLayout; notice = label("", "error"); notice->setObjectName("notice"); notice->setWordWrap(true); notice->setMinimumHeight(20); bottom->addWidget(notice, 1);
     footer = label(tr("正在连接下载服务…"), "muted"); footer->setObjectName("serviceStatus"); bottom->addWidget(footer); body->addLayout(bottom);
@@ -191,6 +206,10 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     auto *searchKey = new QShortcut(QKeySequence("Ctrl+F"), this); connect(searchKey, &QShortcut::activated, this, [this] { search->setFocus(); search->selectAll(); });
     auto *deleteKey = new QShortcut(QKeySequence::Delete, table); deleteKey->setContext(Qt::WidgetShortcut);
     connect(deleteKey, &QShortcut::activated, this, [this] { if (remove->isEnabled()) command("remove", selected()["id"].toString()); });
+    for (const auto key : { QKeySequence(Qt::SHIFT | Qt::Key_F10), QKeySequence(Qt::Key_Menu) }) {
+        auto *menuKey = new QShortcut(key, table); menuKey->setContext(Qt::WidgetShortcut);
+        connect(menuKey, &QShortcut::activated, this, [this] { showTaskMenu({}, true); });
+    }
     for (const auto key : { Qt::Key_Return, Qt::Key_Enter }) {
         auto *openKey = new QShortcut(QKeySequence(key), table); openKey->setContext(Qt::WidgetShortcut);
         connect(openKey, &QShortcut::activated, this, [this] { openDownloadedFile(selected()); });
@@ -286,6 +305,7 @@ void MainWindow::updateSelection()
     copyPathAction->setEnabled(!closing && selectedItem && !item["directory"].toString().isEmpty());
     pause->setEnabled(has && (status == 0 || status == 1)); resume->setEnabled(has && !commandOperation && (status == 3 || status == 5));
     resume->setText(status == 5 ? tr("重试下载") : tr("继续下载")); resume->setAccessibleName(resume->text()); remove->setEnabled(has && status != 1 && status != 2); folder->setEnabled(has);
+    updateTaskMenu();
     if (!available) { pauseAll->setEnabled(false); resumeAll->setEnabled(false); clear->setEnabled(false); }
     detailBody->setVisible(selectedItem); selectionHint->setVisible(!selectedItem);
     if (!selectedItem) { detailTitle->setText(tr("任务详情")); return; }
@@ -304,7 +324,7 @@ void MainWindow::command(const QString &action, const QString &id)
 {
     if (!available || closing || commandOperation) return;
     if (action == "resume" || action == "resumeAll") {
-        commandOperation = new DownloadOperation(client, this); resume->setEnabled(false); resumeAll->setEnabled(false);
+        commandOperation = new DownloadOperation(client, this); resume->setEnabled(false); resumeAll->setEnabled(false); updateTaskMenu();
         connect(commandOperation, &DownloadOperation::finished, this, [this](const QJsonObject &state, const QString &error, bool cancelled) {
             commandOperation = nullptr;
             if (closing) return;
@@ -378,6 +398,46 @@ void MainWindow::openDirectory()
 }
 
 void MainWindow::showError(const QString &message) { notice->setText(message); }
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    if ((watched == table || watched == table->viewport()) && event->type() == QEvent::ContextMenu) {
+        const auto *context = static_cast<QContextMenuEvent *>(event);
+        const QPoint position = watched == table ? table->viewport()->mapFrom(table, context->pos()) : context->pos();
+        showTaskMenu(position, context->reason() == QContextMenuEvent::Keyboard);
+        event->accept(); return true;
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
+void MainWindow::showTaskMenu(const QPoint &position, bool keyboard)
+{
+    if (taskMenu->isVisible()) taskMenu->close();
+    if (closing) return;
+    if (!keyboard) {
+        const auto index = table->indexAt(position);
+        if (!index.isValid()) return;
+        table->selectionModel()->setCurrentIndex(index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    }
+    const auto item = selected();
+    if (item.isEmpty()) return;
+    table->setFocus(); table->scrollTo(table->currentIndex());
+    menuTaskId = item["id"].toString(); updateTaskMenu();
+    const QPoint anchor = keyboard ? table->visualRect(table->currentIndex()).bottomLeft() : position;
+    taskMenu->popup(table->viewport()->mapToGlobal(anchor));
+}
+
+void MainWindow::updateTaskMenu()
+{
+    if (!taskMenu) return;
+    const auto item = selected();
+    if (taskMenu->isVisible() && (closing || item["id"].toString() != menuTaskId)) taskMenu->close();
+    openFileAction->setEnabled(!closing && available && !item.isEmpty() && item["status"].toInt(-1) == 4);
+    for (const auto &[action, source] : menuButtons) {
+        const bool changesTask = source == pause || source == resume || source == remove;
+        action->setText(source->text()); action->setEnabled(!closing && source->isEnabled() && (!changesTask || !commandOperation));
+    }
+}
 
 void MainWindow::copyTaskValue(const QString &key, const QString &message)
 {

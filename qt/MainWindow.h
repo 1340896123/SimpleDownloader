@@ -8,6 +8,7 @@
 class QAction;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QPlainTextEdit;
 class QPushButton;
 class QSpinBox;
@@ -24,6 +25,7 @@ public:
     void refresh();
 protected:
     void closeEvent(QCloseEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 private:
     BackendClient &client;
     DownloadModel model;
@@ -42,6 +44,10 @@ private:
     QPushButton *add, *pause, *resume, *remove, *folder, *pauseAll, *resumeAll, *clear, *emptyAction, *emptySecondary;
     QPushButton *copyLink;
     QAction *copyLinkAction, *copyNameAction, *copyPathAction;
+    QMenu *taskMenu = nullptr;
+    QAction *openFileAction;
+    QList<QPair<QAction *, QPushButton *>> menuButtons;
+    QString menuTaskId;
     QList<QPushButton *> navigation;
     QString defaultDirectory, version;
     bool fetching = false, closing = false, shutdownComplete = false, available = false, serviceFailed = false;
@@ -51,6 +57,8 @@ private:
     void applyState(const QJsonObject &state);
     void updateSelection();
     void updateEmpty();
+    void showTaskMenu(const QPoint &position, bool keyboard = false);
+    void updateTaskMenu();
     void command(const QString &action, const QString &id = {});
     void createDownload();
     void openDownloadedFile(const QJsonObject &item);
