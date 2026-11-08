@@ -2,8 +2,10 @@
 #include "Dialogs.h"
 #include "MainWindow.h"
 #include "Theme.h"
+#include <QAction>
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -13,6 +15,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMimeData>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -23,12 +26,14 @@
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QStatusBar>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QToolButton>
 #include <QUuid>
 #include <QUrl>
+#include <memory>
 #define NOMINMAX
 #include <windows.h>
 #include <tlhelp32.h>
@@ -142,6 +147,7 @@ private slots:
     void duplicateDownloadDisconnect();
     void openCompletedDownload();
     void revealDownloadedFile();
+    void copyDownloadValues();
     void missingBackend();
     void disconnectedBackend();
 };
@@ -579,6 +585,62 @@ void UiChecks::revealDownloadedFile()
     QTest::mouseClick(folder, Qt::LeftButton); QCOMPARE(opened.urls.size(), 2);
     QCOMPARE(opened.urls.last(), QUrl::fromLocalFile(temporary.path()));
     window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 15000);
+}
+
+void UiChecks::copyDownloadValues()
+{
+    QTemporaryDir temporary; QVERIFY(temporary.isValid()); QVERIFY(seedHistory(temporary.path()));
+    const QStringList sources {
+        "https://example.invalid/file%20name.zip?token=A%2FB%2B%3D&part=1#fragment",
+        "magnet:?xt=urn:btih:" + QString(40, '1') + "&dn=%E4%B8%AD%E6%96%87+name&tr=https%3A%2F%2Ftracker.invalid%2Fa",
+        "thunder://QUFodHRwczovL2V4YW1wbGUuaW52YWxpZC9maWxlP3E9JTJGWlo=",
+        temporary.filePath(QString::fromUtf8("中文 种子 #100%.torrent"))
+    };
+    QFile history(temporary.filePath("downloads.json")); QVERIFY(history.open(QIODevice::ReadOnly));
+    auto saved = QJsonDocument::fromJson(history.readAll()).object(); history.close(); auto items = saved["Items"].toArray();
+    for (int i = 0; i < sources.size(); ++i) {
+        auto item = items[i].toObject(); auto request = item["Request"].toObject(); request["Source"] = sources[i];
+        item["Request"] = request; items[i] = item;
+    }
+    saved["Items"] = items; QVERIFY(history.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QVERIFY(history.write(QJsonDocument(saved).toJson()) > 0); history.close();
+
+    // Preserve all formats on the user's clipboard when testing a native backend.
+    auto previous = std::make_unique<QMimeData>();
+    if (const auto *contents = QApplication::clipboard()->mimeData())
+        for (const auto &format : contents->formats()) previous->setData(format, contents->data(format));
+    const auto restoreClipboard = qScopeGuard([&previous] { QApplication::clipboard()->setMimeData(previous.release()); });
+    QApplication::clipboard()->setText("clipboard sentinel");
+    BackendClient client; MainWindow window(client); window.resize(1100, 760); window.show(); const auto cleanup = stopOnExit(client);
+    auto *link = window.findChild<QAction *>("copyDownloadLink"); auto *name = window.findChild<QAction *>("copyFileName");
+    auto *path = window.findChild<QAction *>("copySavePath"); auto *copy = window.findChild<QPushButton *>("copyLinkButton");
+    QVERIFY(link); QVERIFY(name); QVERIFY(path); QVERIFY(copy); QVERIFY(!link->isEnabled()); QVERIFY(!copy->isEnabled());
+    client.start(qEnvironmentVariable("SD_TEST_BACKEND"), temporary.path());
+    auto *table = window.findChild<QTableView *>("downloadTable"); auto *search = window.findChild<QLineEdit *>("search");
+    QTRY_COMPARE(table->model()->rowCount(), 4); QVERIFY(!link->isEnabled());
+    link->trigger(); QCOMPARE(QApplication::clipboard()->text(), "clipboard sentinel");
+    for (int i = 0; i < sources.size(); ++i) {
+        table->selectRow(i); QVERIFY(link->isEnabled()); QVERIFY(copy->isEnabled());
+        QCOMPARE(copy->text(), i == 3 ? QString::fromUtf8("复制种子路径") : QString::fromUtf8("复制下载链接"));
+        QTest::mouseClick(copy, Qt::LeftButton); QCOMPARE(QApplication::clipboard()->text(), sources[i]);
+        QVERIFY(!window.statusBar()->currentMessage().isEmpty());
+        name->trigger(); QCOMPARE(QApplication::clipboard()->text(), names[i]);
+        path->trigger(); QCOMPARE(QApplication::clipboard()->text(), temporary.path());
+        QVERIFY(inside(copy, &window));
+    }
+    search->setText(names[2]); QTRY_COMPARE(table->model()->rowCount(), 1); table->selectRow(0);
+    window.activateWindow(); table->setFocus(); QTRY_VERIFY(table->hasFocus());
+    QTest::keyClick(table, Qt::Key_C, Qt::ControlModifier); QCOMPARE(QApplication::clipboard()->text(), sources[2]);
+    // Text fields retain normal selection copying while a task remains selected.
+    search->setFocus(); search->selectAll(); QTRY_VERIFY(search->hasFocus());
+    QTest::keyClick(search, Qt::Key_C, Qt::ControlModifier); QCOMPARE(QApplication::clipboard()->text(), names[2]);
+    auto *detailSource = window.findChild<QLineEdit *>("detailSource"); detailSource->setFocus(); detailSource->setSelection(0, 7);
+    QTRY_VERIFY(detailSource->hasFocus()); QTest::keyClick(detailSource, Qt::Key_C, Qt::ControlModifier);
+    QCOMPARE(QApplication::clipboard()->text(), sources[2].left(7));
+    table->clearSelection(); QVERIFY(!link->isEnabled()); QVERIFY(!name->isEnabled()); QVERIFY(!path->isEnabled()); QVERIFY(!copy->isEnabled());
+    QApplication::clipboard()->setText("no selection"); link->trigger(); QCOMPARE(QApplication::clipboard()->text(), "no selection");
+    table->selectRow(0); window.close(); QVERIFY(!link->isEnabled()); link->trigger();
+    QCOMPARE(QApplication::clipboard()->text(), "no selection"); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 15000);
 }
 
 void UiChecks::missingBackend()

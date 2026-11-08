@@ -1,7 +1,10 @@
 #include "MainWindow.h"
 #include "Dialogs.h"
 #include "FileManager.h"
+#include <QAction>
+#include <QApplication>
 #include <QButtonGroup>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QDir>
@@ -19,6 +22,7 @@
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardPaths>
+#include <QStatusBar>
 #include <QTableView>
 #include <QToolButton>
 #include <QUrl>
@@ -129,6 +133,14 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     for (int i = 1; i < 5; ++i) tableHeader->setSectionResizeMode(i, QHeaderView::Fixed);
     table->setColumnWidth(1, 96); table->setColumnWidth(2, 144); table->setColumnWidth(3, 108); table->setColumnWidth(4, 196);
     table->setItemDelegateForColumn(2, new ProgressDelegate(table));
+    copyLinkAction = new QAction(tr("复制下载链接"), this); copyLinkAction->setObjectName("copyDownloadLink");
+    copyNameAction = new QAction(tr("复制文件名"), this); copyNameAction->setObjectName("copyFileName");
+    copyPathAction = new QAction(tr("复制保存路径"), this); copyPathAction->setObjectName("copySavePath");
+    copyLinkAction->setShortcut(QKeySequence::Copy); copyLinkAction->setShortcutContext(Qt::WidgetShortcut);
+    table->addAction(copyLinkAction); table->addAction(copyNameAction); table->addAction(copyPathAction);
+    connect(copyLinkAction, &QAction::triggered, this, [this] { copyTaskValue("source", tr("已复制下载来源。")); });
+    connect(copyNameAction, &QAction::triggered, this, [this] { copyTaskValue("name", tr("已复制文件名。")); });
+    connect(copyPathAction, &QAction::triggered, this, [this] { copyTaskValue("directory", tr("已复制保存路径。")); });
     stack = new QStackedWidget; stack->setObjectName("taskStack"); stack->addWidget(table);
     auto *empty = new QWidget; auto *emptyLayout = new QVBoxLayout(empty); emptyLayout->setContentsMargins(16, 16, 16, 16); emptyLayout->setSpacing(8); emptyLayout->addStretch();
     emptyTitle = label("", "emptyTitle"); emptyTitle->setObjectName("emptyTitle"); emptyTitle->setAlignment(Qt::AlignCenter);
@@ -147,8 +159,14 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     auto *detailCard = card(); detailCard->setObjectName("detailCard"); auto *detailLayout = new QVBoxLayout(detailCard); detailLayout->setContentsMargins(16, 12, 16, 12); detailLayout->setSpacing(8);
     auto *detailHeader = new QHBoxLayout; detailHeader->setSpacing(8); detailTitle = label(tr("任务详情")); detailTitle->setStyleSheet("font-weight: 600;"); detailHeader->addWidget(detailTitle, 1);
     pause = button(tr("暂停任务"), "pauseTask"); resume = button(tr("继续下载"), "resumeTask"); folder = button(tr("打开目录"), "openFolder"); remove = button(tr("移除记录"), "removeTask");
+    copyLink = button(copyLinkAction->text(), "copyLinkButton");
+    copyLink->setToolTip(tr("复制原始下载链接；本地种子任务复制种子文件路径。任务列表中可按 Ctrl+C。"));
+    connect(copyLink, &QPushButton::clicked, copyLinkAction, &QAction::trigger);
+    connect(copyLinkAction, &QAction::changed, this, [this] {
+        copyLink->setText(copyLinkAction->text()); copyLink->setAccessibleName(copyLinkAction->text()); copyLink->setEnabled(copyLinkAction->isEnabled());
+    });
     remove->setToolTip(tr("仅移除所选任务的记录，保留已下载文件和续传文件。"));
-    detailHeader->addWidget(pause); detailHeader->addWidget(resume); detailHeader->addWidget(folder); detailHeader->addWidget(remove); detailLayout->addLayout(detailHeader);
+    detailHeader->addWidget(pause); detailHeader->addWidget(resume); detailHeader->addWidget(folder); detailHeader->addWidget(copyLink); detailHeader->addWidget(remove); detailLayout->addLayout(detailHeader);
     selectionHint = label(tr("选中一个任务，查看文件位置、来源和可用操作。"), "muted"); selectionHint->setObjectName("selectionHint"); detailLayout->addWidget(selectionHint);
     detailBody = new QWidget; detailBody->setObjectName("detailBody"); auto *detailBodyLayout = new QVBoxLayout(detailBody); detailBodyLayout->setContentsMargins(0, 0, 0, 0); detailBodyLayout->setSpacing(4);
     errorRow = new QWidget; auto *errorLayout = new QHBoxLayout(errorRow); errorLayout->setContentsMargins(0, 0, 0, 0); errorLayout->addWidget(label(tr("失败原因"), "error"));
@@ -168,6 +186,7 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     auto *bottom = new QHBoxLayout; notice = label("", "error"); notice->setObjectName("notice"); notice->setWordWrap(true); notice->setMinimumHeight(20); bottom->addWidget(notice, 1);
     footer = label(tr("正在连接下载服务…"), "muted"); footer->setObjectName("serviceStatus"); bottom->addWidget(footer); body->addLayout(bottom);
     outer->addWidget(content, 1); setCentralWidget(root);
+    statusBar()->setAccessibleName(tr("操作反馈")); statusBar()->setSizeGripEnabled(false);
     auto *newKey = new QShortcut(QKeySequence("Ctrl+N"), this); connect(newKey, &QShortcut::activated, this, &MainWindow::createDownload);
     auto *searchKey = new QShortcut(QKeySequence("Ctrl+F"), this); connect(searchKey, &QShortcut::activated, this, [this] { search->setFocus(); search->selectAll(); });
     auto *deleteKey = new QShortcut(QKeySequence::Delete, table); deleteKey->setContext(Qt::WidgetShortcut);
@@ -259,6 +278,12 @@ void MainWindow::updateEmpty()
 void MainWindow::updateSelection()
 {
     const auto item = selected(); const bool selectedItem = !item.isEmpty(); const bool has = selectedItem && available; const int status = item["status"].toInt(-1);
+    const QString source = item["source"].toString();
+    const bool localTorrent = QDir::isAbsolutePath(source) && QFileInfo(source).suffix().compare("torrent", Qt::CaseInsensitive) == 0;
+    copyLinkAction->setText(localTorrent ? tr("复制种子路径") : tr("复制下载链接"));
+    copyLinkAction->setEnabled(!closing && selectedItem && !source.isEmpty());
+    copyNameAction->setEnabled(!closing && selectedItem && !item["name"].toString().isEmpty());
+    copyPathAction->setEnabled(!closing && selectedItem && !item["directory"].toString().isEmpty());
     pause->setEnabled(has && (status == 0 || status == 1)); resume->setEnabled(has && !commandOperation && (status == 3 || status == 5));
     resume->setText(status == 5 ? tr("重试下载") : tr("继续下载")); resume->setAccessibleName(resume->text()); remove->setEnabled(has && status != 1 && status != 2); folder->setEnabled(has);
     if (!available) { pauseAll->setEnabled(false); resumeAll->setEnabled(false); clear->setEnabled(false); }
@@ -354,12 +379,23 @@ void MainWindow::openDirectory()
 
 void MainWindow::showError(const QString &message) { notice->setText(message); }
 
+void MainWindow::copyTaskValue(const QString &key, const QString &message)
+{
+    if (closing) return;
+    const QString value = selected()[key].toString();
+    if (value.isEmpty()) return;
+    // Preserve the original URL, including its escapes, query and fragment.
+    QApplication::clipboard()->setText(value);
+    statusBar()->showMessage(message, 3000);
+}
+
 void MainWindow::closeEvent(QCloseEvent *event)
 {
     if (shutdownComplete) { event->accept(); return; }
     event->ignore();
     if (closing) return;
     closing = true;
+    updateSelection();
     if (commandOperation) commandOperation->cancel();
     poll.stop(); setEnabled(false); setWindowTitle(tr("正在暂停任务并保存下载列表…")); client.stop();
 }

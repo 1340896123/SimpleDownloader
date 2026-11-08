@@ -5,6 +5,7 @@
 #include <QPointer>
 #include <QTimer>
 
+class QAction;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -39,6 +40,8 @@ private:
     QToolButton *transferToggle;
     QPlainTextEdit *details;
     QPushButton *add, *pause, *resume, *remove, *folder, *pauseAll, *resumeAll, *clear, *emptyAction, *emptySecondary;
+    QPushButton *copyLink;
+    QAction *copyLinkAction, *copyNameAction, *copyPathAction;
     QList<QPushButton *> navigation;
     QString defaultDirectory, version;
     bool fetching = false, closing = false, shutdownComplete = false, available = false, serviceFailed = false;
@@ -52,5 +55,6 @@ private:
     void createDownload();
     void openDownloadedFile(const QJsonObject &item);
     void openDirectory();
+    void copyTaskValue(const QString &key, const QString &message);
     void showError(const QString &message);
 };
