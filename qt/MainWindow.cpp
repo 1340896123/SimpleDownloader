@@ -17,6 +17,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QShortcut>
@@ -158,7 +159,7 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     });
     connect(emptySecondary, &QPushButton::clicked, this, [this] { search->clear(); navigation[0]->click(); });
     listLayout->addWidget(stack, 1); body->addWidget(listCard, 1);
-    auto *recordHint = label(tr("移除记录和清理已完成仅整理列表，保留本地文件。"), "muted"); body->addWidget(recordHint);
+    auto *recordHint = label(tr("移除记录时可选择删除本地文件；清理已完成保留本地文件。"), "muted"); body->addWidget(recordHint);
     auto *detailCard = card(); detailCard->setObjectName("detailCard"); auto *detailLayout = new QVBoxLayout(detailCard); detailLayout->setContentsMargins(16, 12, 16, 12); detailLayout->setSpacing(8);
     auto *detailHeader = new QHBoxLayout; detailHeader->setSpacing(8); detailTitle = label(tr("任务详情")); detailTitle->setStyleSheet("font-weight: 600;"); detailHeader->addWidget(detailTitle, 1);
     pause = button(tr("暂停任务"), "pauseTask"); resume = button(tr("继续下载"), "resumeTask"); folder = button(tr("打开目录"), "openFolder"); remove = button(tr("移除记录"), "removeTask");
@@ -168,7 +169,7 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     connect(copyLinkAction, &QAction::changed, this, [this] {
         copyLink->setText(copyLinkAction->text()); copyLink->setAccessibleName(copyLinkAction->text()); copyLink->setEnabled(copyLinkAction->isEnabled());
     });
-    remove->setToolTip(tr("仅移除所选任务的记录，保留已下载文件和续传文件。"));
+    remove->setToolTip(tr("移除所选任务的记录；存在下载文件或续传文件时，可选择一并删除。"));
     detailHeader->addWidget(pause); detailHeader->addWidget(resume); detailHeader->addWidget(folder); detailHeader->addWidget(copyLink); detailHeader->addWidget(remove); detailLayout->addLayout(detailHeader);
     selectionHint = label(tr("选中一个任务，查看文件位置、来源和可用操作。"), "muted"); selectionHint->setObjectName("selectionHint"); detailLayout->addWidget(selectionHint);
     detailBody = new QWidget; detailBody->setObjectName("detailBody"); auto *detailBodyLayout = new QVBoxLayout(detailBody); detailBodyLayout->setContentsMargins(0, 0, 0, 0); detailBodyLayout->setSpacing(4);
@@ -217,6 +218,7 @@ MainWindow::MainWindow(BackendClient &backend, QWidget *parent) : QMainWindow(pa
     connect(&client, &BackendClient::ready, this, &MainWindow::refresh);
     connect(&client, &BackendClient::failed, this, [this](const QString &message) {
         available = false; serviceFailed = true; poll.stop(); showError(message);
+        if (removalDialog) removalDialog->reject();
         footer->setText(tr("下载服务不可用")); speedValue->setText("—"); runningValue->setText("—"); doneValue->setText("—"); failedValue->setText("—");
         updateEmpty(); updateSelection(); add->setEnabled(false); parallel->setEnabled(false);
     });
@@ -262,7 +264,7 @@ void MainWindow::applyState(const QJsonObject &state)
     const QList<int> counts { model.rowCount(), active, pending, done, failed };
     const QStringList names { tr("全部任务"), tr("正在下载"), tr("等待 / 暂停"), tr("已完成"), tr("下载失败") };
     for (int i = 0; i < navigation.size(); ++i) { navigation[i]->setText(names[i] + "   " + QString::number(counts[i])); navigation[i]->setAccessibleName(names[i] + tr("，%1 个任务").arg(counts[i])); }
-    pauseAll->setEnabled(available && pausable > 0); resumeAll->setEnabled(available && !commandOperation && resumable > 0); clear->setEnabled(available && done > 0);
+    pauseAll->setEnabled(available && !removing && pausable > 0); resumeAll->setEnabled(available && !commandOperation && !removing && resumable > 0); clear->setEnabled(available && !removing && done > 0);
     footer->setText("v" + version + tr("  ·  下载服务已连接"));
     if (!state["warning"].toString().isEmpty()) showError(state["warning"].toString());
     updateEmpty(); updateSelection();
@@ -303,10 +305,11 @@ void MainWindow::updateSelection()
     copyLinkAction->setEnabled(!closing && selectedItem && !source.isEmpty());
     copyNameAction->setEnabled(!closing && selectedItem && !item["name"].toString().isEmpty());
     copyPathAction->setEnabled(!closing && selectedItem && !item["directory"].toString().isEmpty());
-    pause->setEnabled(has && (status == 0 || status == 1)); resume->setEnabled(has && !commandOperation && (status == 3 || status == 5));
-    resume->setText(status == 5 ? tr("重试下载") : tr("继续下载")); resume->setAccessibleName(resume->text()); remove->setEnabled(has && status != 1 && status != 2); folder->setEnabled(has);
+    const bool canChange = has && !closing && !commandOperation && !removing;
+    pause->setEnabled(canChange && (status == 0 || status == 1)); resume->setEnabled(canChange && (status == 3 || status == 5));
+    resume->setText(status == 5 ? tr("重试下载") : tr("继续下载")); resume->setAccessibleName(resume->text()); remove->setEnabled(canChange && status != 1 && status != 2); folder->setEnabled(has);
     updateTaskMenu();
-    if (!available) { pauseAll->setEnabled(false); resumeAll->setEnabled(false); clear->setEnabled(false); }
+    if (!available || closing || removing) { pauseAll->setEnabled(false); resumeAll->setEnabled(false); clear->setEnabled(false); }
     detailBody->setVisible(selectedItem); selectionHint->setVisible(!selectedItem);
     if (!selectedItem) { detailTitle->setText(tr("任务详情")); return; }
     detailTitle->setText(tr("任务详情 · ") + item["statusText"].toString() + (available ? "" : tr("（最后记录）")));
@@ -322,7 +325,8 @@ void MainWindow::updateSelection()
 
 void MainWindow::command(const QString &action, const QString &id)
 {
-    if (!available || closing || commandOperation) return;
+    if (!available || closing || commandOperation || removing) return;
+    if (action == "remove") { removeRecord(id); return; }
     if (action == "resume" || action == "resumeAll") {
         commandOperation = new DownloadOperation(client, this); resume->setEnabled(false); resumeAll->setEnabled(false); updateTaskMenu();
         connect(commandOperation, &DownloadOperation::finished, this, [this](const QJsonObject &state, const QString &error, bool cancelled) {
@@ -337,6 +341,45 @@ void MainWindow::command(const QString &action, const QString &id)
     }
     client.call("downloads.command", {action, id}, this, [this](const QJsonValue &result, const QString &error) {
         if (!error.isEmpty()) showError(error); else { notice->clear(); applyState(result.toObject()); }
+    });
+}
+
+void MainWindow::removeRecord(const QString &id)
+{
+    if (id.isEmpty()) return;
+    const QString name = selected()["name"].toString();
+    removing = true; updateSelection();
+    client.call("downloads.removePreflight", {id}, this, [this, id, name](const QJsonValue &result, const QString &error) {
+        if (closing) return;
+        if (!error.isEmpty()) { removing = false; showError(error); updateSelection(); refresh(); return; }
+        if (!result.toObject()["hasPhysicalFiles"].toBool()) { finishRemoval(id, false); return; }
+        auto *dialog = new QMessageBox(QMessageBox::Question, tr("移除记录"), tr("是否同时删除本地文件？"), QMessageBox::NoButton, this);
+        dialog->setObjectName("removeRecordDialog"); dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setTextFormat(Qt::PlainText); dialog->setInformativeText(tr("任务：%1\n可一并删除已下载文件和续传文件，删除后无法继续原下载。").arg(name));
+        auto *deleteFiles = dialog->addButton(tr("删除文件并移除"), QMessageBox::DestructiveRole); deleteFiles->setObjectName("deletePhysicalFiles");
+        auto *keepFiles = dialog->addButton(tr("仅移除记录"), QMessageBox::AcceptRole); keepFiles->setObjectName("keepPhysicalFiles");
+        auto *cancel = dialog->addButton(tr("取消"), QMessageBox::RejectRole); cancel->setObjectName("cancelRemoval");
+        dialog->setDefaultButton(keepFiles); dialog->setEscapeButton(cancel); dialog->setWindowModality(Qt::WindowModal);
+        removalDialog = dialog;
+        connect(dialog, &QDialog::finished, this, [this, id, dialog, deleteFiles, keepFiles](int) {
+            removalDialog = nullptr;
+            if (closing) return;
+            if (available && (dialog->clickedButton() == deleteFiles || dialog->clickedButton() == keepFiles))
+                finishRemoval(id, dialog->clickedButton() == deleteFiles);
+            else { removing = false; updateSelection(); refresh(); }
+        });
+        dialog->open();
+    });
+}
+
+void MainWindow::finishRemoval(const QString &id, bool deletePhysical)
+{
+    client.call("downloads.remove", {id, deletePhysical}, this, [this, deletePhysical](const QJsonValue &result, const QString &error) {
+        removing = false;
+        if (closing) return;
+        if (!error.isEmpty()) showError(error);
+        else { notice->clear(); applyState(result.toObject()); statusBar()->showMessage(deletePhysical ? tr("已移除记录并删除本地文件。") : tr("已移除记录，保留本地文件。"), 3000); }
+        updateSelection(); refresh();
     });
 }
 
@@ -455,6 +498,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     event->ignore();
     if (closing) return;
     closing = true;
+    if (removalDialog) removalDialog->reject();
     updateSelection();
     if (commandOperation) commandOperation->cancel();
     poll.stop(); setEnabled(false); setWindowTitle(tr("正在暂停任务并保存下载列表…")); client.stop();

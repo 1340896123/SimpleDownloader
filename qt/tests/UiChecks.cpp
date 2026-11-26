@@ -18,6 +18,7 @@
 #include <QLineEdit>
 #include <QMimeData>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QProcess>
@@ -102,6 +103,12 @@ DownloadConflictDialog *visibleConflict(QWidget &parent)
     return nullptr;
 }
 
+QMessageBox *visibleRemoval(QWidget &parent)
+{
+    for (auto *dialog : parent.findChildren<QMessageBox *>("removeRecordDialog")) if (dialog->isVisible()) return dialog;
+    return nullptr;
+}
+
 bool writeFile(const QString &path, const QByteArray &contents)
 {
     QFile file(path); return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
@@ -158,6 +165,7 @@ private slots:
     void revealDownloadedFile();
     void copyDownloadValues();
     void taskContextMenu();
+    void removeRecordChoices();
     void missingBackend();
     void disconnectedBackend();
 };
@@ -228,6 +236,8 @@ void UiChecks::desktop1080p()
     QTRY_VERIFY(!window.findChild<NewDownloadDialog *>("newDownloadDialog"));
     window.activateWindow(); table->selectRow(0); table->setFocus(); QTRY_VERIFY(table->hasFocus());
     QTest::keyClick(table, Qt::Key_Delete);
+    QTRY_VERIFY(visibleRemoval(window));
+    visibleRemoval(window)->findChild<QPushButton *>("keepPhysicalFiles")->click();
     QTRY_COMPARE(table->model()->rowCount(), 3); QVERIFY(QFile::exists(temporary.filePath(names[0])));
     // Completed item is hidden by search; the clearly global action still cleans its record.
     search->setText("archive"); QTRY_COMPARE(table->model()->rowCount(), 1);
@@ -715,10 +725,71 @@ void UiChecks::taskContextMenu()
     QTRY_VERIFY(!menu->isVisible());
     search->setText(names[2]); QTRY_COMPARE(table->model()->rowCount(), 1);
     requestTaskMenu(table, rowPoint(0)); QTRY_VERIFY(menu->isVisible()); clickAction(remove);
+    QTRY_VERIFY(visibleRemoval(window));
+    visibleRemoval(window)->findChild<QPushButton *>("keepPhysicalFiles")->click();
     QTRY_COMPARE(table->model()->rowCount(), 0); QCOMPARE(readFile(temporary.filePath(names[2])), QByteArray("keep this local file"));
     search->clear(); QTRY_COMPARE(table->model()->rowCount(), 3);
     requestTaskMenu(table, rowPoint(0)); QTRY_VERIFY(menu->isVisible()); window.close(); QVERIFY(!menu->isVisible());
     QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 15000);
+}
+
+void UiChecks::removeRecordChoices()
+{
+    QTemporaryDir temporary; QVERIFY(temporary.isValid()); QVERIFY(seedHistory(temporary.path()));
+    const QString target = temporary.filePath(names[0]), completed = temporary.filePath(names[1]);
+    const QString partial = temporary.filePath(names[2]);
+    QVERIFY(writeFile(target, "keep this download")); QVERIFY(writeFile(target + ".xltd", "keep partial"));
+    QVERIFY(writeFile(target + ".xltd.cfg", "keep configuration")); QVERIFY(writeFile(completed, "completed download"));
+    QVERIFY(writeFile(partial + ".xltd", "partial download")); QVERIFY(writeFile(partial + ".xltd.cfg", "partial configuration"));
+    BackendClient client; MainWindow window(client); window.resize(1100, 760); window.show(); const auto cleanup = stopOnExit(client);
+    client.start(qEnvironmentVariable("SD_TEST_BACKEND"), temporary.path());
+    auto *table = window.findChild<QTableView *>("downloadTable"); auto *remove = window.findChild<QPushButton *>("removeTask");
+    QTRY_COMPARE(table->model()->rowCount(), 4); table->selectRow(0); remove->click();
+    // A repeated activation cannot create a second preflight/dialog or remove before a choice.
+    remove->click(); QTRY_VERIFY(visibleRemoval(window)); QVERIFY(!remove->isEnabled());
+    QCOMPARE(window.findChildren<QMessageBox *>("removeRecordDialog").size(), 1);
+    QCOMPARE(visibleRemoval(window)->defaultButton()->objectName(), "keepPhysicalFiles");
+    QCOMPARE(table->model()->rowCount(), 4); QCOMPARE(readFile(target), QByteArray("keep this download"));
+    QVERIFY(visibleRemoval(window)->grab().save(screenshots() + "/remove-record-choice.png"));
+    QTest::keyClick(visibleRemoval(window), Qt::Key_Escape); QTRY_VERIFY(!visibleRemoval(window)); QTRY_VERIFY(remove->isEnabled());
+    QCOMPARE(table->model()->rowCount(), 4); QVERIFY(QFile::exists(target + ".xltd.cfg"));
+
+    // A failed physical deletion keeps the record and shows the backend error.
+    const auto nativeTarget = QDir::toNativeSeparators(target).toStdWString();
+    const HANDLE locked = CreateFileW(nativeTarget.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    QVERIFY(locked != INVALID_HANDLE_VALUE);
+    const auto releaseLock = qScopeGuard([locked] { CloseHandle(locked); });
+    remove->click(); QTRY_VERIFY(visibleRemoval(window)); visibleRemoval(window)->findChild<QPushButton *>("deletePhysicalFiles")->click();
+    QTRY_VERIFY(!window.findChild<QLabel *>("notice")->text().isEmpty()); QTRY_VERIFY(remove->isEnabled());
+    QCOMPARE(table->model()->rowCount(), 4);
+    remove->click(); QTRY_VERIFY(visibleRemoval(window)); visibleRemoval(window)->findChild<QPushButton *>("keepPhysicalFiles")->click();
+    QTRY_COMPARE(table->model()->rowCount(), 3); QVERIFY(QFile::exists(target)); QVERIFY(QFile::exists(target + ".xltd")); QVERIFY(QFile::exists(target + ".xltd.cfg"));
+
+    // Sidecars alone still prompt; the context menu shares the same deletion workflow.
+    auto *menu = window.findChild<QMenu *>("taskContextMenu");
+    requestTaskMenu(table, table->visualRect(table->model()->index(1, 0)).center()); QTRY_VERIFY(menu->isVisible());
+    menu->findChild<QAction *>("menuRemoveTask")->trigger(); menu->close(); QTRY_VERIFY(visibleRemoval(window));
+    visibleRemoval(window)->findChild<QPushButton *>("deletePhysicalFiles")->click();
+    QTRY_COMPARE(table->model()->rowCount(), 2); QVERIFY(!QFile::exists(partial + ".xltd")); QVERIFY(!QFile::exists(partial + ".xltd.cfg"));
+    table->selectRow(0); remove->click(); QTRY_VERIFY(visibleRemoval(window));
+    visibleRemoval(window)->findChild<QPushButton *>("deletePhysicalFiles")->click();
+    QTRY_COMPARE(table->model()->rowCount(), 1); QVERIFY(!QFile::exists(completed));
+
+    // No physical file means Delete removes directly without a dialog.
+    table->selectRow(0); window.activateWindow(); table->setFocus(); QTRY_VERIFY(table->hasFocus()); QTest::keyClick(table, Qt::Key_Delete);
+    QTRY_COMPARE(table->model()->rowCount(), 0); QVERIFY(!visibleRemoval(window));
+    window.close(); QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 15000);
+
+    QTemporaryDir closingData; QVERIFY(closingData.isValid()); QVERIFY(seedHistory(closingData.path()));
+    QVERIFY(writeFile(closingData.filePath(names[0]), "keep on close"));
+    BackendClient closingClient; MainWindow closingWindow(closingClient); closingWindow.show(); const auto closingCleanup = stopOnExit(closingClient);
+    closingClient.start(qEnvironmentVariable("SD_TEST_BACKEND"), closingData.path());
+    auto *closingTable = closingWindow.findChild<QTableView *>("downloadTable"); QTRY_COMPARE(closingTable->model()->rowCount(), 4);
+    closingTable->selectRow(0); closingWindow.findChild<QPushButton *>("removeTask")->click(); QTRY_VERIFY(visibleRemoval(closingWindow));
+    closingWindow.close(); QTRY_VERIFY_WITH_TIMEOUT(!closingWindow.isVisible(), 15000); QVERIFY(!visibleRemoval(closingWindow));
+    QCOMPARE(readFile(closingData.filePath(names[0])), QByteArray("keep on close"));
+    QFile history(closingData.filePath("downloads.json")); QVERIFY(history.open(QIODevice::ReadOnly));
+    QCOMPARE(QJsonDocument::fromJson(history.readAll()).object()["Items"].toArray().size(), 4);
 }
 
 void UiChecks::missingBackend()

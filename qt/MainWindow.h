@@ -9,6 +9,7 @@ class QAction;
 class QLabel;
 class QLineEdit;
 class QMenu;
+class QMessageBox;
 class QPlainTextEdit;
 class QPushButton;
 class QSpinBox;
@@ -51,6 +52,8 @@ private:
     QList<QPushButton *> navigation;
     QString defaultDirectory, version;
     bool fetching = false, closing = false, shutdownComplete = false, available = false, serviceFailed = false;
+    bool removing = false;
+    QPointer<QMessageBox> removalDialog;
     QPointer<DownloadOperation> commandOperation;
     int currentCategory = 0;
     QJsonObject selected() const;
@@ -60,6 +63,8 @@ private:
     void showTaskMenu(const QPoint &position, bool keyboard = false);
     void updateTaskMenu();
     void command(const QString &action, const QString &id = {});
+    void removeRecord(const QString &id);
+    void finishRemoval(const QString &id, bool deletePhysical);
     void createDownload();
     void openDownloadedFile(const QJsonObject &item);
     void openDirectory();
