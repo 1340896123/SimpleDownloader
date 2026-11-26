@@ -6,6 +6,7 @@ namespace SimpleDownloader;
 internal sealed record AddDownloadsOptions(string[] Sources, string Directory, string FileName = "", bool UseProxy = false, string ProxyUrl = "", string ProxyToken = "", DownloadResolution[]? Resolutions = null);
 internal sealed record DownloadView(Guid Id, string Name, string Source, string Directory, DownloadStatus Status,
     string StatusText, double Percent, ThunderProgress Progress, string Error, DateTime AddedAt);
+internal sealed record DownloadRemovalPreview(bool HasPhysicalFiles);
 internal sealed record QueueView(int MaxParallel, IReadOnlyList<DownloadView> Items, string Warning, string Version, string DefaultDirectory);
 
 internal sealed class DownloadService : IDisposable
@@ -137,6 +138,29 @@ internal sealed class DownloadService : IDisposable
             default: throw new ArgumentException("不支持的任务操作。");
         }
         Save(); return GetState();
+    }
+
+    [JsonRpcMethod("downloads.removePreflight")]
+    public DownloadRemovalPreview RemovePreflight(string id)
+    {
+        var item = FindRemovable(id);
+        return new(DownloadQueue.HasPhysicalFiles(item));
+    }
+
+    [JsonRpcMethod("downloads.remove")]
+    public QueueView Remove(string id, bool deletePhysical = false)
+    {
+        var item = FindRemovable(id);
+        if (deletePhysical) DownloadQueue.DeletePhysicalFiles(item);
+        queue.Remove(item);
+        Save(); return GetState();
+    }
+
+    private DownloadItem FindRemovable(string id)
+    {
+        var item = queue.Items.FirstOrDefault(i => i.Id.ToString() == id) ?? throw new ArgumentException("任务已不存在。");
+        if (item.IsActive) throw new InvalidOperationException("请先暂停任务，再移除记录。");
+        return item;
     }
 
     [JsonRpcMethod("downloads.parallel")]

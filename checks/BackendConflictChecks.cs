@@ -67,6 +67,34 @@ internal static class BackendConflictChecks
         Assert(service.Preflight(new(new[] { "https://example.invalid/partial.bin" }, files)).Conflicts.Single().CanRestart, "Unowned SDK sidecar was silently resumed");
         await service.ShutdownAsync();
 
+        string removalRoot = Path.Combine(root, "removal"), removalFiles = Path.Combine(removalRoot, "files");
+        Directory.CreateDirectory(removalFiles);
+        using var remover = new DownloadService(Path.Combine(removalRoot, "state"), null, CancellationToken.None,
+            (_, _, _) => Task.CompletedTask, Path.Combine(removalRoot, "proxy.json"));
+        remover.Add(new(new[] { "https://example.invalid/remove.bin" }, removalFiles));
+        await Until(() => remover.GetState().Items.Single().Status == DownloadStatus.Completed, "Removal fixture did not complete");
+        string removalId = remover.GetState().Items.Single().Id.ToString();
+        string removalTarget = Path.Combine(removalFiles, "remove.bin");
+        File.WriteAllText(removalTarget, "downloaded");
+        File.WriteAllText(removalTarget + ".xltd", "partial");
+        File.WriteAllText(removalTarget + ".xltd.cfg", "configuration");
+        Assert(remover.RemovePreflight(removalId).HasPhysicalFiles, "Removal preflight missed physical files");
+        remover.Remove(removalId, deletePhysical: false);
+        Assert(File.Exists(removalTarget) && File.Exists(removalTarget + ".xltd"), "Record-only removal deleted physical files");
+
+        remover.Add(new(new[] { "https://example.invalid/delete.bin" }, removalFiles));
+        await Until(() => remover.GetState().Items.Single().Status == DownloadStatus.Completed, "Delete fixture did not complete");
+        string deleteId = remover.GetState().Items.Single().Id.ToString();
+        string deleteTarget = Path.Combine(removalFiles, "delete.bin");
+        File.WriteAllText(deleteTarget, "downloaded");
+        File.WriteAllText(deleteTarget + ".xltd", "partial");
+        File.WriteAllText(deleteTarget + ".xltd.cfg", "configuration");
+        Assert(remover.RemovePreflight(deleteId).HasPhysicalFiles, "Delete preflight missed physical files");
+        remover.Remove(deleteId, deletePhysical: true);
+        Assert(!File.Exists(deleteTarget) && !File.Exists(deleteTarget + ".xltd") && !File.Exists(deleteTarget + ".xltd.cfg"),
+            "Confirmed physical-file removal retained a target file");
+        await remover.ShutdownAsync();
+
         var flags = new List<bool>();
         var queue = new DownloadQueue(async (request, _, token) => { flags.Add(request.RestartExisting); await Task.Delay(Timeout.Infinite, token); });
         var item = new DownloadItem { Name = "restart.bin", Request = new("https://example.invalid/restart.bin", files, "", FileName: "restart.bin", RestartExisting: true) };

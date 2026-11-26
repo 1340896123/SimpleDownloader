@@ -77,6 +77,34 @@ internal sealed class DownloadQueue
             : Path.Combine(request.Directory, parsed.FileName);
     }
 
+    internal static IReadOnlyList<string> PhysicalPaths(DownloadItem item)
+    {
+        string directory = Path.GetFullPath(item.Request.Directory);
+        string target = Path.GetFullPath(item.TargetKey.Length > 0 ? item.TargetKey : GetTargetKey(item.Request));
+        return DownloadConflicts.TargetPaths(target)
+            .Select(Path.GetFullPath)
+            .Where(path => IsWithinDirectory(directory, path))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    internal static bool HasPhysicalFiles(DownloadItem item)
+        => PhysicalPaths(item).Any(File.Exists);
+
+    internal static void DeletePhysicalFiles(DownloadItem item)
+    {
+        foreach (string path in PhysicalPaths(item))
+            if (File.Exists(path)) File.Delete(path);
+    }
+
+    private static bool IsWithinDirectory(string directory, string path)
+    {
+        string relative = Path.GetRelativePath(directory, path);
+        return !Path.IsPathRooted(relative) && relative != ".." &&
+            !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
+            !relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal);
+    }
+
     private static void ValidateTargets(IEnumerable<DownloadItem> candidates)
     {
         var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
