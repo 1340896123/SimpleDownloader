@@ -79,30 +79,74 @@ internal sealed class DownloadQueue
 
     internal static IReadOnlyList<string> PhysicalPaths(DownloadItem item)
     {
-        string directory = Path.GetFullPath(item.Request.Directory);
-        string target = Path.GetFullPath(item.TargetKey.Length > 0 ? item.TargetKey : GetTargetKey(item.Request));
-        return DownloadConflicts.TargetPaths(target)
+        string directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(item.Request.Directory));
+        IEnumerable<string> paths;
+        bool magnet = item.Request.Source.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase);
+        bool torrent = Path.IsPathFullyQualified(item.Request.Source) &&
+            Path.GetExtension(item.Request.Source).Equals(".torrent", StringComparison.OrdinalIgnoreCase);
+        if (magnet || torrent)
+        {
+            string? hash = magnet ? TorrentManifest.MagnetHash(item.Request.Source) : StoredTorrentHash(item.TargetKey);
+            string metadata = magnet ? ThunderDownload.TorrentCachePath(hash!, item.Id.ToString("N")[..12]) : item.Request.Source;
+            if (!File.Exists(metadata)) return Array.Empty<string>();
+            TorrentManifest manifest;
+            try { manifest = TorrentManifest.Read(metadata, directory, hash); }
+            catch (Exception ex) when (ex is InvalidDataException or BencodeNET.Exceptions.BencodeException or FileNotFoundException or DirectoryNotFoundException)
+            { return Array.Empty<string>(); }
+            // Verified native BT tasks use per-file .bt.xltd data and a hash-named torrent copy.
+            paths = manifest.Files.SelectMany(path => new[] { path, path + ".bt.xltd" });
+            string torrentCopy = Path.Combine(directory, manifest.InfoHash.ToUpperInvariant() + ".torrent");
+            if (!Path.GetFullPath(metadata).Equals(torrentCopy, StringComparison.OrdinalIgnoreCase) && File.Exists(torrentCopy))
+            {
+                try { TorrentManifest.Read(torrentCopy, directory, manifest.InfoHash); paths = paths.Append(torrentCopy); }
+                catch (Exception ex) when (ex is InvalidDataException or BencodeNET.Exceptions.BencodeException or FileNotFoundException or DirectoryNotFoundException)
+                { /* Preserve files that are not this task's native metadata copy. */ }
+            }
+        }
+        else
+        {
+            string target = Path.GetFullPath(item.TargetKey.Length > 0 ? item.TargetKey : GetTargetKey(item.Request));
+            paths = DownloadConflicts.TargetPaths(target);
+        }
+        return paths
             .Select(Path.GetFullPath)
-            .Where(path => IsWithinDirectory(directory, path))
+            .Where(path => IsSafePhysicalPath(directory, path))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
+
+    private static string? StoredTorrentHash(string target)
+    {
+        string name = Path.GetFileName(target);
+        return name.Length == 43 && name.StartsWith("BT-", StringComparison.OrdinalIgnoreCase) && name[3..].All(Uri.IsHexDigit)
+            ? name[3..] : null;
     }
 
     internal static bool HasPhysicalFiles(DownloadItem item)
         => PhysicalPaths(item).Any(File.Exists);
 
-    internal static void DeletePhysicalFiles(DownloadItem item)
+    internal static void DeletePhysicalFiles(DownloadItem item, IReadOnlyList<string> paths)
     {
-        foreach (string path in PhysicalPaths(item))
+        string directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(item.Request.Directory));
+        foreach (string path in paths)
+        {
+            if (!IsSafePhysicalPath(directory, path)) throw new IOException("保存路径包含链接或已变化，已停止删除文件。");
             if (File.Exists(path)) File.Delete(path);
+        }
     }
 
-    private static bool IsWithinDirectory(string directory, string path)
+    private static bool IsSafePhysicalPath(string directory, string path)
     {
         string relative = Path.GetRelativePath(directory, path);
-        return !Path.IsPathRooted(relative) && relative != ".." &&
-            !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
-            !relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal);
+        if (Path.IsPathRooted(relative) || relative is "." or ".." ||
+            relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+            relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal)) return false;
+        for (string? current = path; current is not null; current = Path.GetDirectoryName(current))
+        {
+            if ((File.Exists(current) || Directory.Exists(current)) && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                return false;
+        }
+        return true;
     }
 
     private static void ValidateTargets(IEnumerable<DownloadItem> candidates)

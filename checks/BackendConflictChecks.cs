@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
+using BencodeNET.Objects;
 using SimpleDownloader;
 
 internal static class BackendConflictChecks
@@ -94,6 +95,8 @@ internal static class BackendConflictChecks
         Assert(!File.Exists(deleteTarget) && !File.Exists(deleteTarget + ".xltd") && !File.Exists(deleteTarget + ".xltd.cfg"),
             "Confirmed physical-file removal retained a target file");
         await remover.ShutdownAsync();
+        await BtRemovalAsync(root);
+        await SharedRemovalAsync(root);
 
         var flags = new List<bool>();
         var queue = new DownloadQueue(async (request, _, token) => { flags.Add(request.RestartExisting); await Task.Delay(Timeout.Infinite, token); });
@@ -111,6 +114,136 @@ internal static class BackendConflictChecks
         Assert(rejected && queue.Items.Count == 1, "Queue accepted a target overlapping an SDK sidecar");
         await queue.ShutdownAsync();
         Console.WriteLine("PASS: conflict preflight, cancellation, validated aliases, batch atomicity, retry, final recheck, directory/sidecar protection, one-shot restart persistence");
+    }
+
+    private static async Task BtRemovalAsync(string root)
+    {
+        string fixtureRoot = Path.Combine(root, "bt-removal"), files = Path.Combine(fixtureRoot, "files");
+        Directory.CreateDirectory(Path.Combine(files, "sub"));
+        string source = Path.Combine(fixtureRoot, "fixture.torrent");
+        var torrent = new BDictionary { ["info"] = new BDictionary
+        {
+            ["name"] = new BString("bundle"), ["piece length"] = new BNumber(32768), ["pieces"] = new BString(new byte[20]),
+            ["files"] = new BList
+            {
+                new BDictionary { ["length"] = new BNumber(3), ["path"] = new BList { new BString("first.bin") } },
+                new BDictionary { ["length"] = new BNumber(3), ["path"] = new BList { new BString("sub"), new BString("second.bin") } }
+            }
+        }};
+        File.WriteAllBytes(source, torrent.EncodeAsBytes());
+        var manifest = TorrentManifest.Read(source, files);
+        string first = manifest.Files[0], second = manifest.Files[1], metadataCopy = Path.Combine(files, manifest.InfoHash.ToUpperInvariant() + ".torrent");
+        string unrelated = Path.Combine(files, "sub", "keep.txt");
+        File.WriteAllText(unrelated, "unrelated file");
+        using var remover = new DownloadService(Path.Combine(fixtureRoot, "state"), null, CancellationToken.None,
+            (_, _, _) => Task.CompletedTask, Path.Combine(fixtureRoot, "proxy.json"));
+        remover.Add(new(new[] { source }, files));
+        await Until(() => remover.GetState().Items.Single().Status == DownloadStatus.Completed, "BT removal fixture did not complete");
+        string id = remover.GetState().Items.Single().Id.ToString();
+        Assert(!remover.RemovePreflight(id).HasPhysicalFiles, "BT preflight included unrelated directory content");
+        File.WriteAllText(first + ".bt.xltd", "partial");
+        File.WriteAllText(second + ".bt.xltd", "partial");
+        File.Copy(source, metadataCopy);
+        Assert(remover.RemovePreflight(id).HasPhysicalFiles, "BT preflight missed native partial files");
+        remover.Remove(id, deletePhysical: false);
+        Assert(File.Exists(first + ".bt.xltd") && File.Exists(metadataCopy), "BT record-only removal deleted physical files");
+
+        remover.Add(new(new[] { source }, files));
+        await Until(() => remover.GetState().Items.Single().Status == DownloadStatus.Completed, "BT delete fixture did not complete");
+        id = remover.GetState().Items.Single().Id.ToString();
+        File.WriteAllText(first, "completed");
+        File.WriteAllText(second, "completed");
+        remover.Remove(id, deletePhysical: true);
+        Assert(!File.Exists(first) && !File.Exists(second) && !File.Exists(first + ".bt.xltd") && !File.Exists(second + ".bt.xltd") && !File.Exists(metadataCopy),
+            "BT confirmed removal retained payload or native partial files");
+        Assert(File.Exists(source) && File.ReadAllText(unrelated) == "unrelated file" && Directory.Exists(Path.GetDirectoryName(second)),
+            "BT removal deleted its source torrent, unrelated content, or directory");
+
+        File.Copy(source, metadataCopy);
+        remover.Add(new(new[] { metadataCopy }, files));
+        await Until(() => remover.GetState().Items.Single().Status == DownloadStatus.Completed, "Hash-named source fixture did not complete");
+        id = remover.GetState().Items.Single().Id.ToString();
+        Assert(!remover.RemovePreflight(id).HasPhysicalFiles, "BT source torrent was treated as downloaded content");
+        remover.Remove(id, deletePhysical: true);
+        Assert(File.Exists(metadataCopy), "BT removal deleted a hash-named input torrent");
+        File.Delete(metadataCopy);
+
+        remover.Add(new(new[] { source }, files));
+        await Until(() => remover.GetState().Items.Single().Status == DownloadStatus.Completed, "Unrelated metadata fixture did not complete");
+        id = remover.GetState().Items.Single().Id.ToString();
+        File.WriteAllText(metadataCopy, "unrelated content");
+        File.WriteAllText(first + ".bt.xltd", "partial");
+        remover.Remove(id, deletePhysical: true);
+        Assert(!File.Exists(first + ".bt.xltd") && File.ReadAllText(metadataCopy) == "unrelated content", "BT removal deleted an unrelated hash-named file");
+        File.Delete(metadataCopy);
+
+        string magnet = "magnet:?xt=urn:btih:" + manifest.InfoHash;
+        remover.Add(new(new[] { magnet }, files));
+        await Until(() => remover.GetState().Items.Single().Status == DownloadStatus.Completed, "Magnet removal fixture did not complete");
+        id = remover.GetState().Items.Single().Id.ToString();
+        File.WriteAllText(first, "completed");
+        Assert(!remover.RemovePreflight(id).HasPhysicalFiles, "Magnet without metadata guessed physical payloads");
+        string engineId = Guid.Parse(id).ToString("N")[..12];
+        string cached = ThunderDownload.TorrentCachePath(manifest.InfoHash, engineId);
+        Directory.CreateDirectory(Path.GetDirectoryName(cached)!);
+        try
+        {
+            File.WriteAllText(cached, "invalid metadata");
+            Assert(!remover.RemovePreflight(id).HasPhysicalFiles, "Corrupt magnet cache guessed physical payloads");
+            File.Copy(source, cached, overwrite: true);
+            Assert(remover.RemovePreflight(id).HasPhysicalFiles, "Magnet cache did not resolve payload files");
+            remover.Remove(id, deletePhysical: true);
+            Assert(!File.Exists(first) && File.Exists(cached) && File.Exists(unrelated), "Magnet removal failed to isolate payload deletion");
+        }
+        finally
+        {
+            File.Delete(cached);
+            Directory.Delete(Path.GetDirectoryName(cached)!);
+            Directory.Delete(ThunderDownload.EngineDirectory(engineId));
+        }
+        var outside = new DownloadItem { Name = "outside.bin", Request = new("https://example.invalid/outside.bin", files, "", FileName: "outside.bin"), TargetKey = source };
+        Assert(DownloadQueue.PhysicalPaths(outside).Count == 0, "Removal accepted a persisted target outside its save directory");
+        await remover.ShutdownAsync();
+        Console.WriteLine("PASS: BT manifest and native sidecar removal, preserve source/unrelated files/directories, magnet cache, missing metadata, save-directory boundary");
+    }
+
+    private static async Task SharedRemovalAsync(string root)
+    {
+        string fixtureRoot = Path.Combine(root, "shared-removal"), files = Path.Combine(fixtureRoot, "files");
+        Directory.CreateDirectory(files);
+        int runs = 0;
+        using var service = new DownloadService(Path.Combine(fixtureRoot, "state"), null, CancellationToken.None,
+            (_, _, token) => ++runs == 1 ? Task.CompletedTask : Task.Delay(Timeout.Infinite, token), Path.Combine(fixtureRoot, "proxy.json"));
+        var options = new AddDownloadsOptions(new[] { "https://example.invalid/shared.bin" }, files);
+        service.Add(options);
+        await Until(() => service.GetState().Items.Single().Status == DownloadStatus.Completed, "Shared removal fixture did not complete");
+        string id = service.GetState().Items.Single().Id.ToString(), target = Path.Combine(files, "shared.bin");
+        File.WriteAllText(target, "shared payload");
+        using var releaseWriter = new ManualResetEventSlim();
+        var writerReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writer = Task.Run(() =>
+        {
+            using var locks = new ThunderDownload.TargetFileLocks(new[] { target });
+            writerReady.SetResult(); releaseWriter.Wait();
+        });
+        await writerReady.Task;
+        try
+        {
+            bool locked = false;
+            try { service.Remove(id, deletePhysical: true); } catch (IOException) { locked = true; }
+            Assert(locked && service.GetState().Items.Count == 1 && File.Exists(target), "Removal bypassed the native worker target lock");
+        }
+        finally { releaseWriter.Set(); await writer; }
+        service.Add(options with { Resolutions = new[] { new DownloadResolution("0", "restart") } });
+        await Until(() => runs == 2 && service.GetState().Items[1].Status == DownloadStatus.Running, "Shared restart did not run");
+        bool rejected = false;
+        try { service.Remove(id, deletePhysical: true); } catch (InvalidOperationException) { rejected = true; }
+        Assert(rejected && service.GetState().Items.Count == 2 && File.ReadAllText(target) == "shared payload",
+            "Historical removal deleted another task's shared files");
+        service.Remove(id, deletePhysical: false);
+        Assert(service.GetState().Items.Count == 1 && File.Exists(target), "Record-only shared removal was blocked or deleted files");
+        await service.ShutdownAsync();
+        Console.WriteLine("PASS: physical removal refuses shared task targets while record-only removal remains available");
     }
 
     internal static async Task NativeAsync(string temporary, string projectRoot)

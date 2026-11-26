@@ -37,6 +37,17 @@ internal sealed class DownloadSpeedSampler
 
 internal static class ThunderDownload
 {
+    internal static string EngineDirectory(string engineId)
+    {
+        string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SimpleDownloader", "ThunderBt");
+        if (engineId.Length == 0) return directory;
+        if (engineId.Length != 12 || !engineId.All(Uri.IsHexDigit)) throw new ArgumentException("任务标识无效。");
+        return Path.Combine(directory, engineId);
+    }
+
+    internal static string TorrentCachePath(string hash, string engineId)
+        => Path.Combine(EngineDirectory(engineId), "Torrents", hash + ".torrent");
+
     public static async Task RunAsync(ThunderRequest request, IProgress<ThunderProgress> progress, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -123,20 +134,14 @@ internal static class ThunderDownload
             string directory = Path.GetFullPath(request.Directory);
             var source = DownloadSource.Parse(request.Source, request.FileName);
             Directory.CreateDirectory(directory);
-            string config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SimpleDownloader", "ThunderBt");
-            if (request.EngineId.Length > 0)
-            {
-                if (request.EngineId.Length != 12 || !request.EngineId.All(Uri.IsHexDigit)) throw new ArgumentException("任务标识无效。");
-                config = Path.Combine(config, request.EngineId);
-            }
+            string config = EngineDirectory(request.EngineId);
             string torrent = source.Value;
             string? hash = null;
             if (source.IsMagnet)
             {
                 hash = TorrentManifest.MagnetHash(source.Value);
-                string cache = Path.Combine(config, "Torrents");
-                Directory.CreateDirectory(cache);
-                torrent = Path.Combine(cache, hash + ".torrent");
+                torrent = TorrentCachePath(hash, request.EngineId);
+                Directory.CreateDirectory(Path.GetDirectoryName(torrent)!);
             }
             CheckCancellation();
             Report(new("初始化迅雷引擎"));
@@ -241,7 +246,7 @@ internal static class ThunderDownload
         catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 1; }
     }
 
-    private sealed class TargetFileLocks : IDisposable
+    internal sealed class TargetFileLocks : IDisposable
     {
         private readonly List<Mutex> locks = new();
         public TargetFileLocks(IEnumerable<string> paths)

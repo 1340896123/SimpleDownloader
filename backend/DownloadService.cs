@@ -151,13 +151,22 @@ internal sealed class DownloadService : IDisposable
     public QueueView Remove(string id, bool deletePhysical = false)
     {
         var item = FindRemovable(id);
-        if (deletePhysical) DownloadQueue.DeletePhysicalFiles(item);
+        if (deletePhysical)
+        {
+            var paths = DownloadQueue.PhysicalPaths(item);
+            var targets = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (queue.Items.Any(other => other.Id != item.Id && DownloadQueue.PhysicalPaths(other).Any(targets.Contains)))
+                throw new InvalidOperationException("其他任务也使用相同文件，请选择仅移除记录。");
+            using var locks = new ThunderDownload.TargetFileLocks(paths);
+            DownloadQueue.DeletePhysicalFiles(item, paths);
+        }
         queue.Remove(item);
         Save(); return GetState();
     }
 
     private DownloadItem FindRemovable(string id)
     {
+        if (closing) throw new InvalidOperationException("正在关闭下载器。");
         var item = queue.Items.FirstOrDefault(i => i.Id.ToString() == id) ?? throw new ArgumentException("任务已不存在。");
         if (item.IsActive) throw new InvalidOperationException("请先暂停任务，再移除记录。");
         return item;
