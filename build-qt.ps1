@@ -1,6 +1,7 @@
 param(
     [string]$QtDirectory = $env:QT_ROOT_DIR,
-    [string]$ThunderSdkDirectory = (Join-Path $PSScriptRoot '..\SDK'),
+    # 默认使用仓库内保存的迅雷运行库。
+    [string]$ThunderSdkDirectory = (Join-Path $PSScriptRoot 'dependencies\thunder-sdk'),
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'bin\qt'),
     [string]$Version,
     [switch]$SkipTests

@@ -1,7 +1,8 @@
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string]$Version,
-    [string]$ThunderSdkDirectory = (Join-Path $PSScriptRoot '..\SDK'),
+    # 默认使用仓库内保存的迅雷运行库。
+    [string]$ThunderSdkDirectory = (Join-Path $PSScriptRoot 'dependencies\thunder-sdk'),
     [string]$PublishedDirectory,
     [string]$Makensis,
     [string]$QtDirectory = $env:QT_ROOT_DIR
@@ -42,7 +43,7 @@ try {
         $PublishedDirectory = (Resolve-Path -LiteralPath $PublishedDirectory).Path
         New-Item -ItemType Directory -Path $publishDirectory -Force | Out-Null
         # Copy the Qt + self-contained .NET payload, excluding local user configuration.
-        foreach ($name in @('SimpleDownloader.exe', 'SimpleDownloader.Backend.exe', 'README.md', 'ThunderBtSdk.md', 'THIRD-PARTY-NOTICES.md')) {
+        foreach ($name in @('SimpleDownloader.exe', 'SimpleDownloader.Backend.exe', 'README.md', 'DEPENDENCIES.md', 'THIRD-PARTY-NOTICES.md')) {
             Copy-Item -LiteralPath (Join-Path $PublishedDirectory $name) -Destination $publishDirectory
         }
         Get-ChildItem -LiteralPath $PublishedDirectory -Filter '*.dll' | Copy-Item -Destination $publishDirectory

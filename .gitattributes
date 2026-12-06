@@ -1,0 +1,4 @@
+# 依赖文件保留原始字节，确保 SHA-256 校验在不同电脑上一致。
+dependencies/** -text
+dependencies/SHA256SUMS text eol=lf
+dependencies/qt/*.sha256 text eol=lf

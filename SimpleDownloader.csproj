@@ -7,16 +7,22 @@
     <Nullable>enable</Nullable>
     <AssemblyName>SimpleDownloader.Backend</AssemblyName>
     <Version>1.0.3</Version>
-    <ApplicationIcon>..\Thunder.ico</ApplicationIcon>
+    <!-- 图标和迅雷运行库随仓库保存，构建不再依赖上一级目录。 -->
+    <ApplicationIcon>assets\Thunder.ico</ApplicationIcon>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <PlatformTarget>x64</PlatformTarget>
-    <ThunderSdkDirectory Condition="'$(ThunderSdkDirectory)' == ''">$(MSBuildProjectDirectory)\..\SDK</ThunderSdkDirectory>
+    <!-- 程序依赖 Windows x64 原生引擎，统一日常构建和发布的依赖解析结果。 -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PublishSingleFile>true</PublishSingleFile>
+    <ThunderSdkDirectory Condition="'$(ThunderSdkDirectory)' == ''">$(MSBuildProjectDirectory)\dependencies\thunder-sdk</ThunderSdkDirectory>
+    <!-- 保存完整依赖版本，避免新克隆的项目解析到不同的包。 -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs;DownloadQueue.cs;DownloadSource.cs;ThunderDownload.cs;ThunderNativeSdk.cs;TorrentManifest.cs;ProxySettingsStore.cs;CloudflareProxySetup.cs;UpdateClient.cs;backend\*.cs" />
     <InternalsVisibleTo Include="SimpleDownloader.Checks" />
     <EmbeddedResource Include="cloudflare-worker\worker.mjs" LogicalName="SimpleDownloader.CloudflareWorker.mjs" />
-    <Content Include="README.md;ThunderBtSdk.md" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="README.md;DEPENDENCIES.md" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="BencodeNET" Version="4.0.0" />
     <PackageReference Include="StreamJsonRpc" Version="2.26.150" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />

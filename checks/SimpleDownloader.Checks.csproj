@@ -6,7 +6,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PlatformTarget>x64</PlatformTarget>
+    <!-- 原生引擎检查使用与主程序相同的 Windows x64 运行包。 -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <AssemblyName>SimpleDownloader.Checks</AssemblyName>
+    <!-- 测试程序与后端一样记录完整依赖版本。 -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="BackendChecks.cs;BackendCloudflareChecks.cs;BackendUpdateChecks.cs;BackendConflictChecks.cs" />
